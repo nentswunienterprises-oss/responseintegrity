@@ -3268,11 +3268,41 @@ async function getMonthlySessionQuotaSnapshot(options: {
     const sessionsUsed = Math.max(0, Math.min(sessionQuota, actualConsumed));
     const sessionsRemaining = Math.max(0, sessionQuota - sessionsUsed);
 
-    // Reading a simulated package must not alter the evidence or provision
-    // new capacity. Block when the persistent snapshot and usage disagree.
-    if (isSandbox && !verifySandboxCycleConsumption(row, actualConsumed)) return null;
-
+    // The evidence ledger is authoritative for consumption. A missed snapshot
+    // increment must not make a valid Sandbox package unusable; reconcile only
+    // upward from a verified active cycle and never permit over-consumption.
     let persistedRow = row;
+    if (isSandbox && actualConsumed > sessionQuota) return null;
+    if (isSandbox && !verifySandboxCycleConsumption(row, actualConsumed)) {
+      const storedUsed = Number(row.sessions_used ?? 0);
+      if (actualConsumed < storedUsed) return null;
+
+      const reconciled = await pool.query(
+        `UPDATE public.membership_months
+            SET sessions_used = $1,
+                sessions_remaining = $2,
+                updated_at = NOW()
+          WHERE id::text = $3::text
+            AND parent_id::text = $4::text
+            AND student_id::text = $5::text
+            AND is_sandbox = TRUE
+            AND status = 'active'
+            AND sessions_used <= $1
+            AND session_quota = $6
+          RETURNING *`,
+        [
+          actualConsumed,
+          sessionQuota - actualConsumed,
+          row.id,
+          options.parentId,
+          options.studentId,
+          sessionQuota,
+        ],
+      );
+      persistedRow = reconciled.rows[0] || null;
+      if (!persistedRow) return null;
+    }
+
     if (!isSandbox && (
       Number(row.sessions_used ?? 0) !== sessionsUsed ||
       Number(row.sessions_remaining ?? sessionQuota) !== sessionsRemaining
