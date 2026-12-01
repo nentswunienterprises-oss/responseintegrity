@@ -16,7 +16,12 @@ test("Sandbox package read chooses stored cycle, not current UTC month", () => {
   assert.match(src, /isSandbox[\s\S]*SELECT \*[\s\S]*WHERE parent_id::text = \$1::text AND student_id::text = \$2::text[\s\S]*is_sandbox = TRUE[\s\S]*ORDER BY month_key DESC, created_at DESC[\s\S]*LIMIT 2/);
   assert.match(src, /selectAuthoritativeSandboxCycle\(result\.rows, options\.parentId, options\.studentId\)/);
   assert.match(src, /selectAuthoritativeSandboxCycle\(data, options\.parentId, options\.studentId\)/);
-  assert.ok(src.includes("if (isSandbox && !verifySandboxCycleConsumption(row, actualConsumed)) return null;"));
+  assert.ok(src.includes("if (isSandbox && actualConsumed > sessionQuota) return null;"));
+  assert.ok(src.includes("if (isSandbox && !verifySandboxCycleConsumption(row, actualConsumed)) {"));
+  assert.ok(src.includes("if (actualConsumed < storedUsed) return null;"));
+  assert.match(src, /UPDATE public\.membership_months[\s\S]*AND parent_id::text = \$4::text[\s\S]*AND student_id::text = \$5::text[\s\S]*AND is_sandbox = TRUE[\s\S]*AND status = 'active'[\s\S]*AND sessions_used <= \$1[\s\S]*AND session_quota = \$6[\s\S]*RETURNING \*/);
+  assert.ok(src.includes("persistedRow = reconciled.rows[0] || null;"));
+  assert.ok(src.includes("if (!persistedRow) return null;"));
   assert.ok(src.includes("if (!isSandbox && ("));
   assert.ok(src.includes("if (isSandboxContext === true) {"));
   const proofRead = source("  if (isSandboxContext === true) {", "  let { data: row } = await supabase");
@@ -31,7 +36,8 @@ test("Preview Sandbox package authority uses the direct Proof DB session path", 
   );
   assert.match(src, /if \(isSandboxContext === true\) \{/);
   assert.match(src, /selectAuthoritativeSandboxCycle\(result\.rows, options\.parentId, options\.studentId\)/);
-  assert.ok(src.includes("if (isSandbox && !verifySandboxCycleConsumption(row, actualConsumed)) return null;"));
+  assert.ok(src.includes("if (isSandbox && actualConsumed > sessionQuota) return null;"));
+  assert.match(src, /AND parent_id::text = \$4::text[\s\S]*AND student_id::text = \$5::text[\s\S]*AND is_sandbox = TRUE[\s\S]*AND status = 'active'[\s\S]*AND sessions_used <= \$1/);
 });
 
 test("real family retains calendar-month quota, payment logic, and reconciler", () => {
@@ -88,12 +94,21 @@ test("parent renewal is explicit, not triggered by calendar rollover", () => {
   assert.match(snippet, /monthKey = nextCycleKey/);
 });
 
-test("Sandbox consumption paths remain student-scoped and read side is write-free", () => {
+test("Sandbox usage evidence and reconciliation remain student-scoped and guarded", () => {
   const src = source("async function getMonthlySessionQuotaSnapshot(", "type TrainingPackageQuotaAuthority =");
   assert.match(src, /AND student_id::text = \$2::text/);
   assert.match(src, /AND is_sandbox = TRUE/);
   assert.match(src, /COALESCE\(ARRAY_AGG\(usage_key\), ARRAY\[\]::text\[\]\)/);
   assert.match(src, /completedKeys\.has/);
+  const reconciliation = src.slice(src.indexOf("const reconciled = await pool.query("), src.indexOf("if (!isSandbox && (", src.indexOf("const reconciled = await pool.query(")));
+  assert.match(reconciliation, /WHERE id::text = \$3::text/);
+  assert.match(reconciliation, /AND parent_id::text = \$4::text/);
+  assert.match(reconciliation, /AND student_id::text = \$5::text/);
+  assert.match(reconciliation, /AND is_sandbox = TRUE/);
+  assert.match(reconciliation, /AND status = 'active'/);
+  assert.match(reconciliation, /AND sessions_used <= \$1/);
+  assert.match(reconciliation, /AND session_quota = \$6/);
+  assert.match(reconciliation, /if \(!persistedRow\) return null;/);
 });
 
 test("Sandbox simulated completion and renewal windows are not capped by the actual clock", () => {
