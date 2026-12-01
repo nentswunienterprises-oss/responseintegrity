@@ -4,9 +4,25 @@ import test from "node:test";
 import express from "express";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
+import { nextSandboxCycleKey } from "./sandboxPackageCycle";
 import { createDemandDatabase, serveDemandDatabase } from "./testing/demandDatabase";
 
 test("Sandbox assignment, proposal, booking, cancellation, exhaustion, renewal, and next-cycle training persist correctly", async (t) => {
+  // Keep the scenario on the intended 30 November boundary. Its first cycle
+  // is November and its explicit renewal is December, regardless of when CI
+  // happens to execute this lifecycle test.
+  const OriginalDate = globalThis.Date;
+  const fixedNow = OriginalDate.parse("2026-11-30T12:00:00.000Z");
+  class FixedDate extends OriginalDate {
+    constructor(...args: any[]) {
+      if (args.length === 0) super(fixedNow);
+      else super(...args);
+    }
+    static now() { return fixedNow; }
+  }
+  globalThis.Date = FixedDate as DateConstructor;
+  t.after(() => { globalThis.Date = OriginalDate; });
+
   const { db } = await createDemandDatabase();
   await db.exec(await readFile("migrations/2026-05-24_add_session_billing_architecture.sql", "utf8"));
   await db.exec(await readFile("migrations/2026-05-25_add_sandbox_billing_flags.sql", "utf8"));
@@ -398,7 +414,8 @@ test("Sandbox assignment, proposal, booking, cancellation, exhaustion, renewal, 
   )).rows[0];
   assert.equal(preparedRenewal.payment_status, "pending");
   assert.equal(String(preparedRenewal.student_id), familyA.studentId);
-  assert.equal(preparedRenewal.raw_payload.month_key, "2026-12-01");
+  const renewalCycleKey = nextSandboxCycleKey(cycleA);
+  assert.equal(preparedRenewal.raw_payload.month_key, renewalCycleKey);
   await ok("POST", "/api/parent/payments/renew", familyA.parentId, {
     packageKey: "monthly_8",
     completeSandboxPayment: true,
@@ -411,7 +428,7 @@ test("Sandbox assignment, proposal, booking, cancellation, exhaustion, renewal, 
   assert.equal(renewalRows.rows[0].month_key, cycleA);
   assert.equal(renewalRows.rows[0].sessions_used, 8);
   assert.equal(renewalRows.rows[0].sessions_remaining, 0);
-  assert.equal(renewalRows.rows[1].month_key, "2026-12-01");
+  assert.equal(renewalRows.rows[1].month_key, renewalCycleKey);
   assert.equal(renewalRows.rows[1].sessions_used, 0);
   assert.equal(renewalRows.rows[1].sessions_remaining, 8);
   assert.equal(renewalRows.rows[1].is_sandbox, true);
@@ -436,7 +453,7 @@ test("Sandbox assignment, proposal, booking, cancellation, exhaustion, renewal, 
     "specialist",
   );
   assert.equal(trainingAfterRenewal.canLaunch, true);
-  assert.equal(trainingAfterRenewal.monthlyQuota.month_key, "2026-12-01");
+  assert.equal(trainingAfterRenewal.monthlyQuota.month_key, renewalCycleKey);
   assert.equal(trainingAfterRenewal.monthlyQuota.sessions_remaining, 8);
 
   // The renewed cycle key is December while this Sandbox run is still in
@@ -468,11 +485,112 @@ test("Sandbox assignment, proposal, booking, cancellation, exhaustion, renewal, 
     startingPhase: "Clarity",
   });
   const renewedUsage = (await db.query(
-    "SELECT sessions_used,sessions_remaining FROM membership_months WHERE parent_id=$1 AND student_id=$2 AND month_key='2026-12-01' AND is_sandbox=true",
-    [familyA.parentId, familyA.studentId],
+    "SELECT sessions_used,sessions_remaining FROM membership_months WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, familyA.studentId, renewalCycleKey],
   )).rows[0];
   assert.equal(renewedUsage.sessions_used, 1);
   assert.equal(renewedUsage.sessions_remaining, 7);
+  const unrelatedStudentId = `sandbox-other-student-${randomUUID()}`;
+  await db.query(
+    `INSERT INTO membership_months(parent_id,student_id,month_start,month_key,session_quota,
+      sessions_used,sessions_remaining,is_sandbox,status)
+     VALUES ($1,$2,$3::date,$4,8,0,8,true,'active')`,
+    [familyA.parentId, unrelatedStudentId, renewalCycleKey, renewalCycleKey],
+  );
+
+  // A read can repair only a verified under-count. It must fail closed for
+  // contradictory/over-quota evidence and must not overwrite a newer count
+  // when concurrent reads race.
+  await db.query(
+    "UPDATE membership_months SET sessions_used=0,sessions_remaining=8 WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, familyA.studentId, renewalCycleKey],
+  );
+  const repairedSubscription = await ok("GET", "/api/parent/subscription", familyA.parentId);
+  assert.equal(repairedSubscription.sessionsRemaining, 7);
+  const repairedCycle = (await db.query(
+    "SELECT sessions_used,sessions_remaining FROM membership_months WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, familyA.studentId, renewalCycleKey],
+  )).rows[0];
+  assert.deepEqual([repairedCycle.sessions_used, repairedCycle.sessions_remaining], [1, 7]);
+  const unrelatedCycleAfterRepair = (await db.query(
+    "SELECT sessions_used,sessions_remaining FROM membership_months WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, unrelatedStudentId, renewalCycleKey],
+  )).rows[0];
+  assert.deepEqual([unrelatedCycleAfterRepair.sessions_used, unrelatedCycleAfterRepair.sessions_remaining], [0, 8]);
+
+  // Pause the first request after it reads one unit of evidence but before its
+  // guarded update. A second request sees a newer consumption and writes two;
+  // releasing the stale request must not lower the persisted count to one.
+  await db.query(
+    "UPDATE membership_months SET sessions_used=0,sessions_remaining=8 WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, familyA.studentId, renewalCycleKey],
+  );
+  let signalFirstUpdate!: () => void;
+  let releaseFirstUpdate!: () => void;
+  const firstUpdateReached = new Promise<void>((resolve) => { signalFirstUpdate = resolve; });
+  const firstUpdateGate = new Promise<void>((resolve) => { releaseFirstUpdate = resolve; });
+  let holdNextReconciliation = true;
+  (pool as any).query = async (sql: string, params?: unknown[]) => {
+    if (holdNextReconciliation && sql.includes("AND sessions_used <= $1")) {
+      holdNextReconciliation = false;
+      signalFirstUpdate();
+      await firstUpdateGate;
+    }
+    return query(sql, params);
+  };
+  const staleRead = request("GET", "/api/parent/subscription", familyA.parentId);
+  await firstUpdateReached;
+  await db.query(
+    `INSERT INTO session_billing_events(session_id,parent_id,student_id,event_type,actor_role,actor_id,
+      billing_impact,credits_delta,is_sandbox,effective_at)
+     VALUES ($1,$2,$3,'session_completed','parent',$2,'consume',1,true,now())`,
+    [randomUUID(), familyA.parentId, familyA.studentId],
+  );
+  const newerRead = await ok("GET", "/api/parent/subscription", familyA.parentId);
+  assert.equal(newerRead.sessionsRemaining, 6);
+  releaseFirstUpdate();
+  const staleReadResult = await staleRead;
+  assert.equal(staleReadResult.status, 200);
+  (pool as any).query = query;
+  const concurrentCycle = (await db.query(
+    "SELECT sessions_used,sessions_remaining FROM membership_months WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, familyA.studentId, renewalCycleKey],
+  )).rows[0];
+  assert.deepEqual([concurrentCycle.sessions_used, concurrentCycle.sessions_remaining], [2, 6]);
+
+  await db.query(
+    "UPDATE membership_months SET sessions_used=3,sessions_remaining=5 WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, familyA.studentId, renewalCycleKey],
+  );
+  const contradictoryRead = await ok("GET", "/api/parent/subscription", familyA.parentId);
+  assert.equal(contradictoryRead.sessionsRemaining, 0);
+  const contradictoryCycle = (await db.query(
+    "SELECT sessions_used,sessions_remaining FROM membership_months WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, familyA.studentId, renewalCycleKey],
+  )).rows[0];
+  assert.deepEqual([contradictoryCycle.sessions_used, contradictoryCycle.sessions_remaining], [3, 5]);
+
+  const excessiveEventId = randomUUID();
+  await db.query(
+    `INSERT INTO session_billing_events(id,session_id,parent_id,student_id,event_type,actor_role,actor_id,
+      billing_impact,credits_delta,is_sandbox,effective_at)
+     VALUES ($1,$2,$3,$4,'session_completed','parent',$3,'consume',7,true,now())`,
+    [excessiveEventId, randomUUID(), familyA.parentId, familyA.studentId],
+  );
+  const excessiveRead = await ok("GET", "/api/parent/subscription", familyA.parentId);
+  assert.equal(excessiveRead.sessionsRemaining, 0);
+  const excessiveCycle = (await db.query(
+    "SELECT sessions_used,sessions_remaining FROM membership_months WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, familyA.studentId, renewalCycleKey],
+  )).rows[0];
+  assert.deepEqual([excessiveCycle.sessions_used, excessiveCycle.sessions_remaining], [3, 5]);
+  await db.query("DELETE FROM session_billing_events WHERE id=$1", [excessiveEventId]);
+  await db.query(
+    "UPDATE membership_months SET sessions_used=2,sessions_remaining=6 WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true",
+    [familyA.parentId, familyA.studentId, renewalCycleKey],
+  );
+  await db.query("DELETE FROM membership_months WHERE parent_id=$1 AND student_id=$2 AND month_key=$3 AND is_sandbox=true", [familyA.parentId, unrelatedStudentId, renewalCycleKey]);
+
   const nextRenewalWeek = await ok("POST", "/api/parent/training-sessions/schedule-week", familyA.parentId, {
     timezone: "Africa/Johannesburg",
     slots: ["2027-02-08T09:00:00.000Z", "2027-02-10T09:00:00.000Z"].map((scheduledStart) => ({ scheduledStart })),
