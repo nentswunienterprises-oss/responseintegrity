@@ -374,6 +374,7 @@ export default function ParentGateway() {
   const renewalAmount = renewalPackageSessions * Number(trainingSessionsData?.monthlyQuota?.session_price || 200);
   const sandboxInitialPaymentRequired =
     trainingSessionsData?.operationalMode === "sandbox" && paymentRequired;
+  const renewalFlowRequested = new URLSearchParams(window.location.search).get("renew") === "1";
 
   useEffect(() => {
     if (!enrollmentStatus || !trainingSessionsData) return;
@@ -575,7 +576,11 @@ export default function ParentGateway() {
     String(enrollmentStatus?.step || "").trim().toLowerCase() === "active_training";
   const hasHandoverStep = String(enrollmentStatus?.step || "").startsWith("handover_");
   const shouldResolveParentLanding =
-    !!user?.id && isPostAcceptanceStatus && !showAcceptanceConfirmation && !hasHandoverStep;
+    !!user?.id &&
+    isPostAcceptanceStatus &&
+    !showAcceptanceConfirmation &&
+    !hasHandoverStep &&
+    !renewalFlowRequested;
   const isParentLandingResolutionPending =
     shouldResolveParentLanding &&
     (acceptanceMarkerUserId !== user?.id || !isGatewayContextResolved);
@@ -641,6 +646,9 @@ export default function ParentGateway() {
         queryClient.invalidateQueries({ queryKey: ["/api/parent/proposal"] }),
         queryClient.invalidateQueries({ queryKey: ["/api/parent/training-sessions"] }),
       ]);
+      if (sandboxCheckout.kind === "renewal") {
+        navigate("/client/parent/dashboard", { replace: true });
+      }
     } catch (error) {
       toast({
         title: "Sandbox checkout error",
