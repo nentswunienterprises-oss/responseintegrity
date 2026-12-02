@@ -36,6 +36,7 @@ import {
   RESPONSE_SYMPTOM_GROUPS,
 } from "@shared/responseSymptomMapping";
 import type { MonthlyPackageKey } from "@shared/servicePackages";
+import { canParentBookIntroSession } from "@shared/parentIntroBookingEligibility";
 import { formatScheduledSessionTime, getLocalTimeZone, localDateTimeToIso } from "@/lib/scheduledSessionTime";
 
 interface EnrollmentStatus {
@@ -566,6 +567,11 @@ export default function ParentGateway() {
   const isHandoverFlow =
     String(enrollmentStatus?.step || "").startsWith("handover_") ||
     effectiveIntroSessionConfirmation?.type === "handover";
+  const canBookIntroSession = canParentBookIntroSession({
+    hasAssignedTutor: Boolean(assignedTutor?.id),
+    enrollmentStatus: enrollmentStatus?.status,
+    isHandoverFlow,
+  });
   const isPostAcceptanceStatus = ["session_booked", "report_received", "confirmed"].includes(
     String(enrollmentStatus?.status || ""),
   );
@@ -2085,7 +2091,7 @@ export default function ParentGateway() {
                     </div>
                   ) : null}
 
-                  {!isTrainingMode && (effectiveIntroSessionConfirmation?.status === "not_scheduled" || !effectiveIntroSessionConfirmation?.status) && (
+                  {canBookIntroSession && !isTrainingMode && (effectiveIntroSessionConfirmation?.status === "not_scheduled" || !effectiveIntroSessionConfirmation?.status) && (
                     <div className="mt-6 p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
                       <p className="font-medium text-yellow-900">
                         {isHandoverFlow ? "Your new tutor is ready." : "Your tutor has been assigned."}
@@ -2098,7 +2104,7 @@ export default function ParentGateway() {
                     </div>
                   )}
 
-                  {isTrainingMode && (
+                  {canBookIntroSession && isTrainingMode && (
                     <div className="mt-6 p-4 bg-red-50 border border-red-200 rounded-lg">
                       <p className="font-medium text-red-900">Tutor training mode is active</p>
                       <p className="text-sm text-red-700 mt-2">
@@ -2211,7 +2217,7 @@ export default function ParentGateway() {
                   )}
 
                   {/* Show booking dialog for not_scheduled and pending_parent_confirmation */}
-                  {(effectiveIntroSessionConfirmation?.status === "not_scheduled" || effectiveIntroSessionConfirmation?.status === "pending_parent_confirmation") && (
+                  {canBookIntroSession && (effectiveIntroSessionConfirmation?.status === "not_scheduled" || effectiveIntroSessionConfirmation?.status === "pending_parent_confirmation") && (
                     <div className="mt-6 p-4 bg-red-50 border border-red-200 rounded-lg">
                       <p className="font-medium mb-4 text-red-900">
                         {effectiveIntroSessionConfirmation?.status === "not_scheduled"
