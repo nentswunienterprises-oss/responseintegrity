@@ -212,6 +212,11 @@
       "path": "migrations/20261116110000_enforce_part3_understanding_rubric.sql",
       "description": "Add an additive Part 3 understanding-rubric guard. Applied and read-back verified in Proof Preview; pending isolated Production promotion through its explicit batch.",
       "risk": "additive"
+    },
+    {
+      "path": "migrations/20261202_resolve_scheduled_session_action_notifications.sql",
+      "description": "Keep scheduled-session confirmation action alerts aligned with the current pending state and remove only obsolete confirmation alerts during status, schedule, or assignment changes; includes a scoped cleanup of stale matching alerts.",
+      "risk": "destructive"
     }
   ],
   "previewOnlyMigrations": [
@@ -238,6 +243,9 @@
     ],
     "parent_qualification_part3_understanding": [
       "migrations/20261116110000_enforce_part3_understanding_rubric.sql"
+    ],
+    "scheduled_session_notifications": [
+      "migrations/20261202_resolve_scheduled_session_action_notifications.sql"
     ]
   }
 }

@@ -15,7 +15,7 @@ test("production DB authority locks the verified The Hub baseline", () => {
   assert.equal(result.authority.productionProjectRef, "yzcnavucvwgmulcxgxvw");
   assert.equal(result.authority.baseline.commit, "a8c1aab29b230ce523c0353cfcc4eb4b1ae07627");
   assert.equal(result.baselineCount, 15);
-  assert.equal(result.managedCount, 28);
+  assert.equal(result.managedCount, 29);
   assert.deepEqual(result.authority.previewOnlyMigrations?.map((migration) => migration.path), [
     "migrations/20261011_practicals_shared_video_benchmarks_v1.sql",
     "migrations/20261110_practicals_shared_video_benchmarks_v1_preview_compat.sql",
@@ -52,7 +52,8 @@ test("production DB authority locks the verified The Hub baseline", () => {
         "migrations/20261111120000_sandbox_behavior_model_v2_default.sql",
         "migrations/20261115143000_sandbox_diagnosis_bank_v2_seed.sql",
         "migrations/20261115144000_sandbox_diagnosis_bank_v2_activate.sql",
-        "migrations/20261116110000_enforce_part3_understanding_rubric.sql"
+        "migrations/20261116110000_enforce_part3_understanding_rubric.sql",
+        "migrations/20261202_resolve_scheduled_session_action_notifications.sql",
     ],
   );
 });
@@ -95,6 +96,7 @@ test("production promotion workflow is manual-only", () => {
   assert.match(workflow, /RI_PRODUCTION_MIGRATION_BATCH/);
   assert.match(workflow, /sandbox_diagnosis_v2_activate/);
   assert.match(workflow, /parent_qualification_part3_understanding/);
+  assert.match(workflow, /scheduled_session_notifications/);
 });
 
 test("production target guard rejects weaker TLS modes", () => {
@@ -115,6 +117,7 @@ test("production apply batches are explicit and exclude unrelated pending migrat
   const seed = selectManagedMigrations(authority, "sandbox_diagnosis_v2_seed");
   const activate = selectManagedMigrations(authority, "sandbox_diagnosis_v2_activate");
   const part3 = selectManagedMigrations(authority, "parent_qualification_part3_understanding");
+  const sessionNotifications = selectManagedMigrations(authority, "scheduled_session_notifications");
   assert.deepEqual(seed.map((item) => item.path), [
     "migrations/20261115143000_sandbox_diagnosis_bank_v2_seed.sql",
   ]);
@@ -124,6 +127,9 @@ test("production apply batches are explicit and exclude unrelated pending migrat
   ]);
   assert.deepEqual(part3.map((item) => item.path), [
     "migrations/20261116110000_enforce_part3_understanding_rubric.sql",
+  ]);
+  assert.deepEqual(sessionNotifications.map((item) => item.path), [
+    "migrations/20261202_resolve_scheduled_session_action_notifications.sql",
   ]);
   assert.throws(() => selectManagedMigrations(authority, "all"), /Unknown or empty/);
   assert.throws(() => selectManagedMigrations(authority, ""), /must not be empty/);
