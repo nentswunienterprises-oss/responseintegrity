@@ -619,7 +619,7 @@ export default function ParentProgress() {
                       <Button
                         size="sm"
                         className="bg-rose-600 hover:bg-rose-700 text-white shrink-0"
-                        onClick={() => navigate("/client/parent/gateway")}
+                        onClick={() => navigate("/client/parent/gateway?renew=1")}
                       >
                         {isSandboxParent ? "Renew Package" : `Renew - R${renewalAmount.toLocaleString("en-ZA")}`}
                       </Button>
