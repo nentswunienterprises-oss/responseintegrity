@@ -368,7 +368,7 @@ export default function ParentSessions() {
           if (data?.operationalMode === "sandbox") {
             await handleSandboxPackagePayment();
           } else {
-            navigate("/client/parent/gateway");
+            navigate("/client/parent/gateway?renew=1");
           }
           return;
         }
@@ -673,7 +673,7 @@ export default function ParentSessions() {
               </p>
             </div>
             <Button
-              onClick={sandboxPaymentRequired ? handleSandboxPackagePayment : () => navigate("/client/parent/gateway")}
+              onClick={sandboxPaymentRequired ? handleSandboxPackagePayment : () => navigate("/client/parent/gateway?renew=1")}
               disabled={sandboxPaymentRequired && isPreparingSandboxPayment}
               className="w-full min-w-0 sm:w-auto whitespace-normal break-words text-center leading-snug bg-rose-600 hover:bg-rose-700 text-white"
             >
