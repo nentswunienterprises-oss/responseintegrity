@@ -2,8 +2,6 @@ export interface SandboxGuideStep {
   id: string;
   title: string;
   detail: string;
-  actionLabel?: string;
-  action?: "student-card" | "assignment" | "identity-sheet" | "proposal" | "topic-conditioning" | "reports" | "communications" | "intro-drill" | "stateful-sandbox";
 }
 
 export function getSandboxGuideSteps(studentName = "this sandbox student"): SandboxGuideStep[] {
@@ -14,15 +12,11 @@ export function getSandboxGuideSteps(studentName = "this sandbox student"): Sand
       id: "review-assignment",
       title: "1. Review the assignment as the Specialist",
       detail: `Open ${studentLabel}’s card, read the case notes, and confirm you understand the family’s request before you move the workflow forward.`,
-      actionLabel: "Open assignment review",
-      action: "assignment",
     },
     {
       id: "accept-assignment",
       title: "2. Accept the assignment handoff",
       detail: "Move from review into acceptance so the student is formally handed to you and the onboarding stages can unlock.",
-      actionLabel: "Open assignment review",
-      action: "assignment",
     },
     {
       id: "sandbox-parent-intro",
@@ -38,29 +32,21 @@ export function getSandboxGuideSteps(studentName = "this sandbox student"): Sand
       id: "return-as-tutor",
       title: "5. Log back in as the Specialist and accept the booking",
       detail: "Return to the Specialist view, open the intro-session flow, and accept the parent’s proposed slot so the session can move forward.",
-      actionLabel: "Open intro flow",
-      action: "intro-drill",
     },
     {
       id: "choose-diagnostic-topic",
       title: "6. Choose the diagnostic topic",
       detail: "Pick the topic that should anchor the first diagnostic conversation so the student is assessed in the right place.",
-      actionLabel: "Open topic conditioning",
-      action: "topic-conditioning",
     },
     {
       id: "diagnose",
       title: "7. Diagnose the student",
       detail: "Run the diagnostic experience, capture what the student does under pressure, and use that evidence to shape the next move.",
-      actionLabel: "Open intro drill",
-      action: "intro-drill",
     },
     {
       id: "send-proposal",
       title: "8. Send the parent-facing proposal",
       detail: "Translate the diagnostic result into a proposal that explains the student’s current state and recommended next step.",
-      actionLabel: "Open proposal",
-      action: "proposal",
     },
     {
       id: "parent-review-proposal",
@@ -85,9 +71,7 @@ export function getSandboxGuideSteps(studentName = "this sandbox student"): Sand
     {
       id: "tutor-run-training-drill",
       title: "13. Run the live training session",
-      detail: "Return to the Specialist role and open the normal live runner for this student. Because you are in Sandbox mode, that runner becomes stateful: simulated student behaviour is revealed rep by rep, your evidence capture is checked against hidden truth, and this student's trajectory continues from what the RI system earns.",
-      actionLabel: "Open live runner",
-      action: "stateful-sandbox",
+      detail: "Return to the Specialist role and start the session through the confirmed weekly lesson in the normal Sessions flow. In Sandbox mode, the normal runner becomes stateful: simulated student behaviour is revealed rep by rep, evidence capture is checked against hidden truth, and this student's trajectory continues from what the RI system earns.",
     },
   ];
 }

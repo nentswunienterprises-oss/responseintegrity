@@ -300,67 +300,6 @@ export function StudentCard({
   const sandboxGuideSteps = getSandboxGuideSteps(student.name || "this sandbox student");
   const { toast } = useToast();
 
-  const handleSandboxGuideAction = (action?: string) => {
-    if (!student?.id) return;
-    setSelectedStudentId(String(student.id));
-    setSelectedStudentName(String(student.name || ""));
-
-    switch (action) {
-      case "assignment":
-        setAssignmentsDialogOpen(true);
-        break;
-      case "identity-sheet":
-        setIdentitySheetOpen(true);
-        break;
-      case "proposal":
-        setProposalOpen(true);
-        break;
-      case "topic-conditioning":
-        setTopicConditioningDialogOpen(true);
-        break;
-      case "reports":
-        setReportsDialogOpen(true);
-        break;
-      case "communications":
-        setCommunicationDialogOpen(true);
-        break;
-      case "intro-drill": {
-        const topicParam = encodeURIComponent(suggestedTopic || "");
-        const phaseParam = encodeURIComponent(recommendedStartingPhase || "Clarity");
-        navigate(`/specialist/intro-session/${student.id}?topic=${topicParam}&phase=${phaseParam}`);
-        break;
-      }
-      case "stateful-sandbox": {
-        const confirmedLesson = (trainingSessionsData?.sessions || []).find(
-          (session: any) =>
-            ["confirmed", "ready", "live"].includes(
-              String(session?.status || "").trim().toLowerCase(),
-            ),
-        );
-        if (!confirmedLesson?.id) {
-          toast({
-            title: "Confirm a weekly lesson first",
-            description:
-              "Sandbox Training starts from a confirmed weekly lesson so the completed session can be consumed and recorded correctly.",
-          });
-          break;
-        }
-        const topicParam = encodeURIComponent(suggestedTopic || "");
-        const phaseParam = encodeURIComponent(recommendedStartingPhase || "Clarity");
-        const sessionParam = `&scheduledSessionId=${encodeURIComponent(
-          String(confirmedLesson.id),
-        )}`;
-        navigate(
-          `/specialist/intro-session/${student.id}?mode=training&topic=${topicParam}&phase=${phaseParam}${sessionParam}`,
-        );
-        break;
-      }
-      case "student-card":
-      default:
-        break;
-    }
-  };
-
   const { data: workflow, isLoading: workflowLoading } = useStudentWorkflowState(student.id);
   const markHandoverCompleted = useMarkHandoverCompleted(student.id);
   const respondToAssignment = useRespondToAssignment(
@@ -871,17 +810,7 @@ export function StudentCard({
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-foreground">{step.title}</p>
                         <p className="mt-1 text-xs text-muted-foreground">{step.detail}</p>
-                        {step.actionLabel ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="mt-2 h-7 px-2 text-[11px]"
-                            onClick={() => handleSandboxGuideAction(step.action)}
-                          >
-                            {step.actionLabel}
-                          </Button>
-                        ) : null}
+
                       </div>
                     </div>
                   </div>
