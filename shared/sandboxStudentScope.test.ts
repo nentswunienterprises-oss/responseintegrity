@@ -26,6 +26,10 @@ const studentCardSource = readFileSync(
   new URL("../client/src/components/tutor/StudentCard.tsx", import.meta.url),
   "utf8",
 );
+const studentTopicDialogSource = readFileSync(
+  new URL("../client/src/components/tutor/StudentTopicConditioningDialog.tsx", import.meta.url),
+  "utf8",
+);
 const migrationSource = readFileSync(
   new URL("../migrations/20260925_sandbox_v1r4_per_student_trajectories.sql", import.meta.url),
   "utf8",
@@ -99,14 +103,12 @@ test("all Sandbox-mode Specialists can select an assigned student and see rep be
   assert.match(runnerSource, /studentBehavior/);
   assert.match(runnerSource, /LiveSandboxStudentResponse/);
   assert.match(trainingLiveUiSource, /Simulated student response/);
-  assert.match(studentCardSource, /case "stateful-sandbox"/);
-  assert.match(
-    studentCardSource,
-    /\/specialist\/intro-session\/\$\{student\.id\}\?mode=training/,
-  );
+  assert.doesNotMatch(studentCardSource, /handleSandboxGuideAction|case "stateful-sandbox"/);
+  assert.match(studentTopicDialogSource, /Start Session/);
+  assert.ok(studentTopicDialogSource.includes('&scheduledSessionId=${encodeURIComponent(sessionId)}'));
   assert.doesNotMatch(
     studentCardSource,
-    /operational\/specialist\/sandbox\?studentId=/,
+    /operational\\/specialist\\/sandbox\\?studentId=/,
   );
 });
 
