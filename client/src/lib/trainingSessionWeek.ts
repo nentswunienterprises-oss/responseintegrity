@@ -44,6 +44,23 @@ export function isScheduledTrainingSessionUpcoming(
 }
 
 /**
+ * Sandbox lessons are manually runnable once both parties have confirmed them.
+ * Their stored calendar timestamps are for scheduling history, not launch windows.
+ */
+export function getLaunchableSandboxTrainingSessions<T extends {
+  id?: string | null;
+  status?: string | null;
+  parent_confirmed?: boolean | null;
+  tutor_confirmed?: boolean | null;
+}>(sessions: T[] | null | undefined): T[] {
+  return (Array.isArray(sessions) ? sessions : []).filter((session) => {
+    const status = String(session?.status || "").trim().toLowerCase();
+    return ["confirmed", "ready", "live"].includes(status) &&
+      session?.parent_confirmed === true && session?.tutor_confirmed === true;
+  });
+}
+
+/**
  * Pending Specialist decisions are independent of the active training week.
  * Keep this queue separate from the week-scoped set of lessons eligible to launch.
  */

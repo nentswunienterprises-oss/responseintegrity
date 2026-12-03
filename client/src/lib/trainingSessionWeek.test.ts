@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getPendingTutorConfirmationSessions, getTrainingSessionWeekKey, isScheduledTrainingSessionUpcoming } from "./trainingSessionWeek";
+import { getLaunchableSandboxTrainingSessions, getPendingTutorConfirmationSessions, getTrainingSessionWeekKey, isScheduledTrainingSessionUpcoming } from "./trainingSessionWeek";
 
 test("uses the saved IANA timezone when assigning a session to its Monday week", () => {
   assert.equal(getTrainingSessionWeekKey("2026-11-08T22:30:00.000Z", "Africa/Johannesburg"), "2026-11-09");
@@ -23,6 +23,23 @@ test("missing and invalid scheduled timestamps cannot launch as upcoming lessons
   const now = Date.parse("2026-11-12T09:00:00.000Z");
   assert.equal(isScheduledTrainingSessionUpcoming(null, now), false);
   assert.equal(isScheduledTrainingSessionUpcoming("not-a-date", now), false);
+});
+
+test("Sandbox launch eligibility follows dual confirmation, not the scheduled timestamp", () => {
+  const sessions = [
+    { id: "past-confirmed", status: "confirmed", scheduled_time: "2026-10-02T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: true },
+    { id: "future-parent-only", status: "pending_tutor_confirmation", scheduled_time: "2027-01-02T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: false },
+    { id: "cancelled", status: "cancelled", parent_confirmed: true, tutor_confirmed: true },
+    { id: "completed", status: "completed", parent_confirmed: true, tutor_confirmed: true },
+    { id: "future-confirmed", status: "ready", scheduled_time: "2027-01-02T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: true },
+  ];
+
+  assert.deepEqual(
+    getLaunchableSandboxTrainingSessions(sessions).map((session) => session.id),
+    ["past-confirmed", "future-confirmed"],
+  );
+  // The ordinary Training eligibility predicate remains time-bound.
+  assert.equal(isScheduledTrainingSessionUpcoming(sessions[0].scheduled_time, Date.parse("2026-12-03T00:00:00.000Z")), false);
 });
 
 test("pending Specialist confirmations include bookings outside the active training week", () => {

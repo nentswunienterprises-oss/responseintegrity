@@ -32,7 +32,7 @@ import {
 import { getQueryFn } from "@/lib/queryClient";
 import { Target, AlertCircle, Info, ChevronDown, MoreHorizontal } from "lucide-react";
 import { useStudentWorkflowState } from "@/hooks/useStudentWorkflowState";
-import { getPendingTutorConfirmationSessions, getTrainingSessionWeekKey, isScheduledTrainingSessionUpcoming } from "@/lib/trainingSessionWeek";
+import { getLaunchableSandboxTrainingSessions, getPendingTutorConfirmationSessions, getTrainingSessionWeekKey, isScheduledTrainingSessionUpcoming } from "@/lib/trainingSessionWeek";
 // Removed TutorSessionLogForm import (manual session logging is deprecated)
 import {
   PHASES,
@@ -1169,6 +1169,7 @@ export default function StudentTopicConditioningDialog({
   const [activationNote, setActivationNote] = useState("");
   const [activateError, setActivateError] = useState("");
   const [sessionTopicsModalOpen, setSessionTopicsModalOpen] = useState(false);
+  const [selectedTrainingSessionId, setSelectedTrainingSessionId] = useState<string | null>(null);
   const [selectedSessionTopics, setSelectedSessionTopics] = useState<Set<string>>(new Set());
   const [sessionPrepChecks, setSessionPrepChecks] = useState<Record<string, boolean>>({});
   const [sandboxPreparationPending, setSandboxPreparationPending] = useState(false);
@@ -1417,7 +1418,9 @@ export default function StudentTopicConditioningDialog({
       return;
     }
     if (selectedSessionTopics.size === 0 || !sessionPrepChecklistComplete || sandboxPreparationPending) return;
-    const activeSession = activeTrainingSession;
+    const activeSession = isSandboxMode
+      ? confirmedTrainingSessions.find((session: any) => String(session.id) === selectedTrainingSessionId) || null
+      : activeTrainingSession;
     if (activeSession) {
       await launchTrainingSession(activeSession.id);
       return;
@@ -1845,9 +1848,9 @@ export default function StudentTopicConditioningDialog({
     ),
   );
   const weeklySessionTargetLabel = `${packageWeeklySessionTarget} ${packageWeeklySessionTarget === 1 ? "lesson" : "lessons"}`;
-  // A confirmed booking in a historical week is not an active lesson.
-  // Choose the next future actionable booking; otherwise the runner can reopen
-  // a completed diagnosis by reusing an old scheduledSessionId.
+  // Ordinary Training is week- and date-scoped. Sandbox uses individually
+  // dual-confirmed bookings below because its calendar timestamps are not launch windows.
+  const sandboxLaunchableSessions = getLaunchableSandboxTrainingSessions(trainingSessionsData?.sessions || []);
   const activeTrainingWeekCandidate = [...(trainingSessionsData?.sessions || [])]
     .filter((session: any) => {
       const status = String(session.status || "");
@@ -1878,7 +1881,7 @@ export default function StudentTopicConditioningDialog({
       );
     },
   );
-  const confirmedTrainingSessions = weeklyActionableTrainingSessions.filter(
+  const weeklyConfirmedTrainingSessions = weeklyActionableTrainingSessions.filter(
     (session: any) => {
       const status = String(session.status || "");
       return (
@@ -1887,6 +1890,9 @@ export default function StudentTopicConditioningDialog({
       );
     },
   );
+  const confirmedTrainingSessions = isSandboxMode
+    ? sandboxLaunchableSessions
+    : weeklyConfirmedTrainingSessions;
   const pendingConfirmedMeetSyncSessions = confirmedTrainingSessions.filter(
     (session: any) => !session.google_meet_url,
   );
@@ -1929,14 +1935,17 @@ export default function StudentTopicConditioningDialog({
     return status === "flagged" ||
       (status === "cancelled" && session.cancellation?.disposition !== "closed_consumed");
   });
-  const weeklyScheduleReady =
-    !packageQuotaBlocked &&
-    weeklyReadySessionCount >= packageWeeklySessionTarget &&
-    !weeklyScheduleHasBlockedSession &&
-    pendingTutorConfirmationSessions.length === 0 &&
-    !pendingTrainingConfirmationSession &&
-    replacementRequiredCancelledTrainingSessions.length === 0;
-  const activeTrainingSession = isTrainingMode
+  const weeklyScheduleReady = isSandboxMode
+    ? !packageQuotaBlocked && confirmedTrainingSessions.length > 0
+    : !packageQuotaBlocked &&
+      weeklyReadySessionCount >= packageWeeklySessionTarget &&
+      !weeklyScheduleHasBlockedSession &&
+      pendingTutorConfirmationSessions.length === 0 &&
+      !pendingTrainingConfirmationSession &&
+      replacementRequiredCancelledTrainingSessions.length === 0;
+  const activeTrainingSession = isSandboxMode
+    ? confirmedTrainingSessions[0] || null
+    : isTrainingMode
     ? weeklyScheduleReady
       ? confirmedTrainingSessions[0] || null
       : null
@@ -1952,12 +1961,15 @@ export default function StudentTopicConditioningDialog({
 
   const selectedSandboxPrepTopic = selectedSessionTopics.size === 1
     ? Array.from(selectedSessionTopics)[0] : null;
+  const selectedTrainingSession = isSandboxMode
+    ? confirmedTrainingSessions.find((session: any) => String(session.id) === selectedTrainingSessionId) || activeTrainingSession
+    : activeTrainingSession;
   const sandboxTrainingPreparationRequired = isSandboxMode && selectedSessionPrepPlans.length === 1 &&
     selectedSessionUnknownTopics.length === 0;
   const sandboxMapPreparationQuery = useQuery<SandboxMapPreparationPlan>({
-    queryKey: ["sandbox-map-preparation-plan", studentId, activeTrainingSession?.id, selectedSandboxPrepTopic],
+    queryKey: ["sandbox-map-preparation-plan", studentId, selectedTrainingSession?.id, selectedSandboxPrepTopic],
     enabled: sandboxTrainingPreparationRequired && sessionTopicsModalOpen && Boolean(
-      studentId && activeTrainingSession?.id && selectedSandboxPrepTopic,
+      studentId && selectedTrainingSession?.id && selectedSandboxPrepTopic,
     ),
     staleTime: 0,
     refetchOnMount: "always",
@@ -1965,7 +1977,7 @@ export default function StudentTopicConditioningDialog({
     queryFn: async () => {
       const params = new URLSearchParams({
         studentId,
-        scheduledSessionId: String(activeTrainingSession!.id),
+        scheduledSessionId: String(selectedTrainingSession!.id),
         topic: String(selectedSandboxPrepTopic),
       });
       const response = await apiRequest(
@@ -2683,7 +2695,9 @@ export default function StudentTopicConditioningDialog({
                       <div>
                         <p className="text-sm font-medium">{isSandboxMode ? "Sandbox Mode" : "Training Mode"}</p>
                         <p className="text-xs text-muted-foreground">
-                          Weekly Response Integrity scheduling still applies. Google Meet links and live launch windows do not.
+                          {isSandboxMode
+                            ? "Sandbox lessons can launch any time after the parent and Specialist both confirm. Google Meet links and live launch windows do not apply."
+                            : "Weekly Response Integrity scheduling still applies. Google Meet links and live launch windows do not."}
                         </p>
                       </div>
                       <div className="text-right text-xs text-muted-foreground">
@@ -2695,7 +2709,9 @@ export default function StudentTopicConditioningDialog({
                               ? "Package capacity is available, but the parent has not booked a current lesson."
                               : packageQuotaBlocked
                                 ? "Start Session is locked until the family's package quota can be verified."
-                                : `Start Session unlocks after all ${weeklySessionTargetLabel} are confirmed by both parent and Specialist.`}
+                                : isSandboxMode
+                                  ? "Start Session unlocks for each lesson confirmed by both parent and Specialist."
+                                  : `Start Session unlocks after all ${weeklySessionTargetLabel} are confirmed by both parent and Specialist.`}
                       </div>
                     </div>
                     <div className="rounded border border-primary/20 bg-background px-3 py-2 text-xs space-y-2">
@@ -2706,7 +2722,7 @@ export default function StudentTopicConditioningDialog({
                         trainingTabAvailability.code === "QUOTA_UNAVAILABLE"
                           ? trainingTabAvailability.title
                           : weeklyScheduleReady
-                            ? "Confirmed weekly schedule ready"
+                            ? (isSandboxMode ? "Confirmed Sandbox lessons ready" : "Confirmed weekly schedule ready")
                             : "Awaiting complete weekly schedule"}
                       </p>
                       <p className="text-muted-foreground">
@@ -2717,7 +2733,9 @@ export default function StudentTopicConditioningDialog({
                           ? trainingTabAvailability.message
                           : weeklyScheduleReady
                             ? "Use Start Session to choose topics and enter the runner for a confirmed weekly lesson."
-                            : `Training launch stays locked until all ${weeklySessionTargetLabel} are scheduled and fully confirmed.`}
+                            : isSandboxMode
+                              ? "Each confirmed Sandbox lesson can be started independently, at any time."
+                              : `Training launch stays locked until all ${weeklySessionTargetLabel} are scheduled and fully confirmed.`}
                       </p>
                     </div>
                     {replacementRequiredCancelledTrainingSessions.length > 0 ? (
@@ -2749,12 +2767,7 @@ export default function StudentTopicConditioningDialog({
                                     size="sm"
                                     variant="outline"
                                     onClick={() => {
-                                      if (activeTrainingSession?.id !== session.id) {
-                                        setTrainingSessionMeetMessage(
-                                          "Start Session will launch the earliest confirmed weekly lesson first. Complete it before opening the next confirmed slot."
-                                        );
-                                        return;
-                                      }
+                                      setSelectedTrainingSessionId(String(session.id));
                                       setSessionPrepChecks({});
                                       setSessionTopicsModalOpen(true);
                                     }}
@@ -3216,6 +3229,7 @@ export default function StudentTopicConditioningDialog({
                   setSelectedSessionTopics(activatedTopics);
                 } else {
                   setSelectedSessionTopics(new Set<string>());
+                  setSelectedTrainingSessionId(null);
                 }
               }}
             >
