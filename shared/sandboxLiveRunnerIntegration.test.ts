@@ -706,7 +706,7 @@ test("Sandbox guide names the stateful experience as the normal live runner", ()
     studentCardSource,
     /scheduledSessionId=\\$\\{encodeURIComponent\\([\\s\\S]*confirmedLesson\\.id/,
   );
-}
+});
 
 test("Sandbox Specialist evaluation is system-derived and TD-owned, not COO-owned", () => {
   assert.match(serverRoutesSource, /"\/api\/td\/tutors\/:tutorId\/sandbox-readiness"/);
