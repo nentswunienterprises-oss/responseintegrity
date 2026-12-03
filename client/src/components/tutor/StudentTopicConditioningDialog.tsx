@@ -1850,7 +1850,11 @@ export default function StudentTopicConditioningDialog({
   const weeklySessionTargetLabel = `${packageWeeklySessionTarget} ${packageWeeklySessionTarget === 1 ? "lesson" : "lessons"}`;
   // Ordinary Training is week- and date-scoped. Sandbox uses individually
   // dual-confirmed bookings below because its calendar timestamps are not launch windows.
-  const sandboxLaunchableSessions = getLaunchableSandboxTrainingSessions(trainingSessionsData?.sessions || []);
+  const sandboxSessionsRemaining = Number(trainingSessionsData?.monthlyQuota?.sessions_remaining);
+  const sandboxLaunchableSessions = getLaunchableSandboxTrainingSessions(
+    trainingSessionsData?.sessions || [],
+    Number.isFinite(sandboxSessionsRemaining) ? sandboxSessionsRemaining : 0,
+  );
   const activeTrainingWeekCandidate = [...(trainingSessionsData?.sessions || [])]
     .filter((session: any) => {
       const status = String(session.status || "");

@@ -50,14 +50,29 @@ export function isScheduledTrainingSessionUpcoming(
 export function getLaunchableSandboxTrainingSessions<T extends {
   id?: string | null;
   status?: string | null;
+  scheduled_time?: string | null;
   parent_confirmed?: boolean | null;
   tutor_confirmed?: boolean | null;
-}>(sessions: T[] | null | undefined): T[] {
-  return (Array.isArray(sessions) ? sessions : []).filter((session) => {
+}>(sessions: T[] | null | undefined, availableSlots: number = Number.POSITIVE_INFINITY): T[] {
+  const rows = Array.isArray(sessions) ? sessions : [];
+  const latestCompletedAt = rows.reduce((latest, session) => {
+    if (String(session?.status || "").trim().toLowerCase() !== "completed") return latest;
+    const completedAt = Date.parse(String(session?.scheduled_time || ""));
+    return Number.isFinite(completedAt) && completedAt > latest ? completedAt : latest;
+  }, Number.NEGATIVE_INFINITY);
+
+  const launchable = rows.filter((session) => {
     const status = String(session?.status || "").trim().toLowerCase();
+    const scheduledAt = Date.parse(String(session?.scheduled_time || ""));
+    const supersededByCompletedLesson = Number.isFinite(scheduledAt) && scheduledAt <= latestCompletedAt;
     return ["confirmed", "ready", "live"].includes(status) &&
-      session?.parent_confirmed === true && session?.tutor_confirmed === true;
+      session?.parent_confirmed === true && session?.tutor_confirmed === true &&
+      !supersededByCompletedLesson;
   });
+  const safeLimit = Number.isFinite(availableSlots)
+    ? Math.max(0, Math.floor(availableSlots))
+    : launchable.length;
+  return launchable.slice(0, safeLimit);
 }
 
 /**
