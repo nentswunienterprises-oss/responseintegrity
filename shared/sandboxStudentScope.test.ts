@@ -106,10 +106,7 @@ test("all Sandbox-mode Specialists can select an assigned student and see rep be
   assert.doesNotMatch(studentCardSource, /handleSandboxGuideAction|case "stateful-sandbox"/);
   assert.match(studentTopicDialogSource, /Start Session/);
   assert.ok(studentTopicDialogSource.includes('&scheduledSessionId=${encodeURIComponent(sessionId)}'));
-  assert.doesNotMatch(
-    studentCardSource,
-    /operational\\/specialist\\/sandbox\\?studentId=/,
-  );
+  assert.ok(!studentCardSource.includes("/operational/specialist/sandbox?studentId="));
 });
 
 test("legacy assignment-level active trajectories are retired rather than silently attached to a student", () => {
