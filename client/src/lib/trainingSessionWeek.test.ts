@@ -27,19 +27,25 @@ test("missing and invalid scheduled timestamps cannot launch as upcoming lessons
 
 test("Sandbox launch eligibility follows dual confirmation, not the scheduled timestamp", () => {
   const sessions = [
-    { id: "past-confirmed", status: "confirmed", scheduled_time: "2026-10-02T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: true },
+    { id: "superseded-confirmed", status: "confirmed", scheduled_time: "2026-10-02T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: true },
+    { id: "completed", status: "completed", scheduled_time: "2026-10-29T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: true },
+    { id: "past-confirmed-after-completion", status: "confirmed", scheduled_time: "2026-11-16T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: true },
     { id: "future-parent-only", status: "pending_tutor_confirmation", scheduled_time: "2027-01-02T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: false },
     { id: "cancelled", status: "cancelled", parent_confirmed: true, tutor_confirmed: true },
-    { id: "completed", status: "completed", parent_confirmed: true, tutor_confirmed: true },
     { id: "future-confirmed", status: "ready", scheduled_time: "2027-01-02T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: true },
   ];
 
   assert.deepEqual(
     getLaunchableSandboxTrainingSessions(sessions).map((session) => session.id),
-    ["past-confirmed", "future-confirmed"],
+    ["past-confirmed-after-completion", "future-confirmed"],
   );
+  assert.deepEqual(
+    getLaunchableSandboxTrainingSessions(sessions, 1).map((session) => session.id),
+    ["past-confirmed-after-completion"],
+  );
+  assert.deepEqual(getLaunchableSandboxTrainingSessions(sessions, 0), []);
   // The ordinary Training eligibility predicate remains time-bound.
-  assert.equal(isScheduledTrainingSessionUpcoming(sessions[0].scheduled_time, Date.parse("2026-12-03T00:00:00.000Z")), false);
+  assert.equal(isScheduledTrainingSessionUpcoming(sessions[2].scheduled_time, Date.parse("2026-12-03T00:00:00.000Z")), false);
 });
 
 test("pending Specialist confirmations include bookings outside the active training week", () => {
