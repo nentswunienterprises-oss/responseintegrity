@@ -175,14 +175,9 @@ test("Sandbox mode uses the existing live-runner route rather than a separate ru
   );
   assert.match(sandboxRouteSource, /app\.get\("\/api\/tutor\/runtime-mode"/);
   assert.match(sandboxRouteSource, /Cache-Control", "no-store, max-age=0"/);
-  assert.match(
-    studentCardSource,
-    /\/specialist\/intro-session\/\$\{student\.id\}\?mode=training/,
-  );
-  assert.doesNotMatch(
-    studentCardSource,
-    /case "stateful-sandbox"[\s\S]{0,500}\/operational\/specialist\/sandbox\?studentId=/,
-  );
+  assert.doesNotMatch(studentCardSource, /handleSandboxGuideAction|case "stateful-sandbox"/);
+  assert.match(studentTopicDialogSource, /mode=training&topic=\\$\\{topicParam\\}&phase=\\$\\{phaseParam\\}/);
+  assert.ok(studentTopicDialogSource.includes('&scheduledSessionId=${encodeURIComponent(sessionId)}'));
 });
 
 test("evidence diagnosis remains on the evidence-native runner even when the Specialist is in Sandbox", () => {
