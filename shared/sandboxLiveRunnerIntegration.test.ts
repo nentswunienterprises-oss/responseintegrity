@@ -176,7 +176,7 @@ test("Sandbox mode uses the existing live-runner route rather than a separate ru
   assert.match(sandboxRouteSource, /app\.get\("\/api\/tutor\/runtime-mode"/);
   assert.match(sandboxRouteSource, /Cache-Control", "no-store, max-age=0"/);
   assert.doesNotMatch(studentCardSource, /handleSandboxGuideAction|case "stateful-sandbox"/);
-  assert.match(studentTopicDialogSource, /mode=training&topic=\\$\\{topicParam\\}&phase=\\$\\{phaseParam\\}/);
+  assert.ok(studentTopicDialogSource.includes('navigate(`/specialist/intro-session/${studentId}?mode=training&topic=${topicParam}&phase=${phaseParam}&stability=${stabilityParam}${sessionParam}`)'));
   assert.ok(studentTopicDialogSource.includes('&scheduledSessionId=${encodeURIComponent(sessionId)}'));
 });
 
