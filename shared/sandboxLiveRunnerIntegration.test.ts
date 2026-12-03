@@ -696,11 +696,8 @@ test("Sandbox guide names the stateful experience as the normal live runner", ()
   assert.match(sandboxGuideSource, /start the session through the confirmed weekly lesson in the normal Sessions flow/);
   assert.doesNotMatch(sandboxGuideSource, /actionLabel|action:/);
   assert.doesNotMatch(studentCardSource, /handleSandboxGuideAction|step\\.actionLabel/);
-  assert.match(studentCardSource, /Confirm a weekly lesson first/);
-  assert.match(
-    studentCardSource,
-    /scheduledSessionId=\\$\\{encodeURIComponent\\([\\s\\S]*confirmedLesson\\.id/,
-  );
+  assert.match(studentTopicDialogSource, /Start Session/);
+  assert.ok(studentTopicDialogSource.includes('const sessionParam = sessionId ? `&scheduledSessionId=${encodeURIComponent(sessionId)}` : ""'));
 });
 
 test("Sandbox Specialist evaluation is system-derived and TD-owned, not COO-owned", () => {
