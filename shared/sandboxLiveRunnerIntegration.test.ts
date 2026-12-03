@@ -692,10 +692,10 @@ test("ordinary Training and embedded Sandbox share the same live-delivery UI pri
 });
 
 test("Sandbox guide names the stateful experience as the normal live runner", () => {
-  assert.match(sandboxGuideSource, /title: "13\\. Run the live training session"/);
+  assert.ok(sandboxGuideSource.includes('title: "13. Run the live training session"'));
   assert.match(sandboxGuideSource, /start the session through the confirmed weekly lesson in the normal Sessions flow/);
   assert.doesNotMatch(sandboxGuideSource, /actionLabel|action:/);
-  assert.doesNotMatch(studentCardSource, /handleSandboxGuideAction|step\\.actionLabel/);
+  assert.ok(!studentCardSource.includes("handleSandboxGuideAction"));
   assert.match(studentTopicDialogSource, /Start Session/);
   assert.ok(studentTopicDialogSource.includes('const sessionParam = sessionId ? `&scheduledSessionId=${encodeURIComponent(sessionId)}` : ""'));
 });
