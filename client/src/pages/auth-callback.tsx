@@ -5,6 +5,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { API_URL } from "@/lib/config";
 import { getDefaultDashboardRoute } from "@shared/portals";
 import { buildOAuthAttribution, clearOAuthAttribution } from "@/lib/oauth-attribution";
+import { announceAuthIdentityChange } from "@/lib/queryClient";
 
 /**
  * OAuth Callback Handler
@@ -83,6 +84,7 @@ export default function AuthCallback() {
       const profile = await response.json();
       const resolvedRole = profile.role || oauthRole;
       clearOAuthAttribution(sessionStorage);
+      announceAuthIdentityChange();
       if (!cancelled) {
         navigate(getDefaultDashboardRoute(resolvedRole), { replace: true });
       }
