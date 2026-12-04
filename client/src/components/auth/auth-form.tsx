@@ -9,7 +9,7 @@ import { useNavigate } from "react-router-dom"; // ✅ React Router hook
 import { getDefaultDashboardRoute } from "@shared/portals";
 import type { Role } from "@shared/portals";
 import { API_URL } from "@/lib/config";
-import { clearAllCache, queryClient, setCurrentUserId } from "@/lib/queryClient";
+import { announceAuthIdentityChange, clearAllCache, queryClient, setCurrentUserId } from "@/lib/queryClient";
 import { buildForgotPasswordPath, buildPasswordResetReturnTo } from "@/lib/password-reset-navigation";
 import { getAuthMode } from "@/lib/authMode";
 
@@ -186,6 +186,7 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
             queryClient.setQueryData(["/api/auth/user"], data.dbUser);
             if (data.dbUser.id) {
               setCurrentUserId(data.dbUser.id);
+              announceAuthIdentityChange();
             }
           }
 
@@ -203,6 +204,7 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
             queryClient.setQueryData(["/api/auth/user"], data.dbUser);
             if (data.dbUser.id) {
               setCurrentUserId(data.dbUser.id);
+              announceAuthIdentityChange();
             }
           }
 
@@ -270,6 +272,7 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
           queryClient.setQueryData(["/api/auth/user"], data.dbUser);
           if (data.dbUser.id) {
             setCurrentUserId(data.dbUser.id);
+            announceAuthIdentityChange();
           }
         }
 

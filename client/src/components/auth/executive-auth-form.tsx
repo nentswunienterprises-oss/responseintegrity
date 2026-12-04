@@ -6,7 +6,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { useNavigate } from "react-router-dom";
 import { API_URL } from "@/lib/config";
-import { clearAllCache, queryClient, setCurrentUserId } from "@/lib/queryClient";
+import { announceAuthIdentityChange, clearAllCache, queryClient, setCurrentUserId } from "@/lib/queryClient";
 import { getAuthMode } from "@/lib/authMode";
 
 type Role = "coo" | "hr" | "ceo" | "cto" | "cmo";
@@ -87,6 +87,8 @@ export function ExecutiveAuthForm({ role, mode, setMode }: ExecutiveAuthFormProp
           throw new Error("Failed to establish session: " + supabaseError.message);
         }
 
+        announceAuthIdentityChange();
+
         console.log("✅ Supabase client session established");
         redirectUrl = data.redirectUrl || dashboardRoutes[role];
 
@@ -138,6 +140,7 @@ export function ExecutiveAuthForm({ role, mode, setMode }: ExecutiveAuthFormProp
           queryClient.setQueryData(["/api/auth/user"], data.dbUser);
           if (data.dbUser.id) {
             setCurrentUserId(data.dbUser.id);
+            announceAuthIdentityChange();
           }
         }
 

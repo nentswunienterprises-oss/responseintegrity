@@ -9,6 +9,8 @@ const isOnline = () => typeof navigator !== 'undefined' ? navigator.onLine : tru
 
 // Key used by the persister in localStorage
 const PERSISTER_KEY = 'REACT_QUERY_OFFLINE_CACHE';
+const AUTH_CHANGE_STORAGE_KEY = 'RI_AUTH_IDENTITY_CHANGED';
+const AUTH_CHANGE_CHANNEL = 'ri-auth-identity';
 
 // Key used to track current user - use sessionStorage (tab-specific) to avoid cross-tab issues
 const SESSION_USER_KEY = 'SESSION_USER_ID';
@@ -56,10 +58,58 @@ export function getCurrentUserId(): string | null {
   return null;
 }
 
-// No longer needed - sessionStorage is tab-specific so no cross-tab sync required
+let authChangeChannel: BroadcastChannel | null = null;
+
+function getAuthChangeChannel() {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return null;
+  if (!authChangeChannel) {
+    try {
+      authChangeChannel = new BroadcastChannel(AUTH_CHANGE_CHANNEL);
+    } catch {
+      return null;
+    }
+  }
+  return authChangeChannel;
+}
+
+// The query cache is tab-specific, but Supabase auth storage and the server
+// session cookie are shared across tabs on the same origin. Tell sibling tabs
+// to discard their potentially stale role-specific UI after login or logout.
+export function announceAuthIdentityChange() {
+  if (typeof window === 'undefined') return;
+  const change = { type: 'identity-changed', nonce: `${Date.now()}-${Math.random()}` };
+  const channel = getAuthChangeChannel();
+  if (channel) {
+    channel.postMessage(change);
+    return;
+  }
+  try {
+    window.localStorage.setItem(AUTH_CHANGE_STORAGE_KEY, JSON.stringify(change));
+  } catch {
+    // Cross-tab refresh is best effort when browser storage is unavailable.
+  }
+}
+
 export function setupMultiTabSync(onUserChange: () => void) {
-  // Return no-op cleanup function
-  return () => {};
+  const channel = getAuthChangeChannel();
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === AUTH_CHANGE_STORAGE_KEY && event.newValue) onUserChange();
+  };
+  const handleMessage = (event: MessageEvent) => {
+    if (event.data?.type === 'identity-changed') onUserChange();
+  };
+
+  channel?.addEventListener('message', handleMessage);
+  if (!channel && typeof window !== 'undefined') {
+    window.addEventListener('storage', handleStorage);
+  }
+
+  return () => {
+    channel?.removeEventListener('message', handleMessage);
+    if (!channel && typeof window !== 'undefined') {
+      window.removeEventListener('storage', handleStorage);
+    }
+  };
 }
 
 async function throwIfResNotOk(res: Response) {

@@ -61,12 +61,11 @@ export function useAuth() {
     };
   }, []);
 
-  // Setup multi-tab sync - clear cache and refetch when user changes in another tab
+  // A login in another tab changes the shared server cookie and Supabase
+  // session, while this tab can still be rendering its previous role's UI.
   useEffect(() => {
     const cleanup = setupMultiTabSync(() => {
-      // Invalidate all queries to force refetch with new user
-      queryClient.invalidateQueries();
-      // Force page reload to ensure clean state
+      clearAllCache();
       window.location.reload();
     });
     return cleanup;
