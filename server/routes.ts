@@ -1218,6 +1218,8 @@ async function resolveSandboxContextForParentStudent(options: {
 }) {
   if (!options.parentId) return false;
 
+  let enrollment: any = null;
+  let enrollmentError: any = null;
   if (isEmergencyDbMode()) {
     const result = await pool.query(
       `SELECT id, is_sandbox_account, parent_email, current_step, assigned_tutor_id
@@ -1227,8 +1229,7 @@ async function resolveSandboxContextForParentStudent(options: {
         ORDER BY updated_at DESC LIMIT 1`,
       [options.parentId, options.studentId || null],
     );
-    const enrollment = result.rows[0] || null;
-    if (enrollment && isSandboxLikeEnrollment(enrollment, options.tutorId || enrollment.assigned_tutor_id)) return true;
+    enrollment = result.rows[0] || null;
   } else {
     const query = supabase
       .from("parent_enrollments")
@@ -1237,19 +1238,20 @@ async function resolveSandboxContextForParentStudent(options: {
       .order("updated_at", { ascending: false })
       .limit(1);
     if (options.studentId) query.eq("assigned_student_id", options.studentId);
-    const { data: enrollment, error } = await query.maybeSingle();
-    if (!error && enrollment && isSandboxLikeEnrollment(enrollment, options.tutorId || enrollment?.assigned_tutor_id)) return true;
+    const result = await query.maybeSingle();
+    enrollment = result.data;
+    enrollmentError = result.error;
   }
-  if (!error && enrollment) {
-    if (isSandboxLikeEnrollment(enrollment, options.tutorId || enrollment?.assigned_tutor_id)) {
-      return true;
-    }
+
+  if (!enrollmentError && enrollment &&
+      isSandboxLikeEnrollment(enrollment, options.tutorId || enrollment.assigned_tutor_id)) {
+    return true;
   }
 
   if (options.studentId) {
     try {
       const student = await storage.getStudent(options.studentId);
-      if (isHeuristicSandboxStudent(student, options.tutorId || (enrollment as any)?.assigned_tutor_id)) {
+      if (isHeuristicSandboxStudent(student, options.tutorId || enrollment?.assigned_tutor_id)) {
         return true;
       }
     } catch (err) {
