@@ -293,6 +293,12 @@ export async function createEmergencyParentAccount(
          jsonb_build_object('role', 'parent', 'name', $3), now(), now())`,
       [userId, input.email, fullName],
     );
+    await client.query(
+      `INSERT INTO public.parents (user_id, full_name, onboarding_type)
+       VALUES ($1, $2, 'pending')
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userId, fullName],
+    );
     await client.query("COMMIT");
     return userResult.rows[0];
   } catch (error) {
