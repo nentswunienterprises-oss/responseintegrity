@@ -12127,11 +12127,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Missing sessionId" });
       }
 
-      const parentSessionResult: any = await supabase
-        .from("scheduled_sessions")
-        .select(SCHEDULED_SESSION_SELECT)
-        .eq("id", sessionId)
-        .maybeSingle();
+      const parentSessionResult: any = isEmergencyDbMode()
+        ? { data: (await pool.query(`SELECT * FROM public.scheduled_sessions WHERE id = $1 LIMIT 1`, [sessionId])).rows[0] || null, error: null }
+        : await supabase
+            .from("scheduled_sessions")
+            .select(SCHEDULED_SESSION_SELECT)
+            .eq("id", sessionId)
+            .maybeSingle();
       const { data: session, error: sessionError } = parentSessionResult;
 
       if (sessionError || !session) {
@@ -12145,17 +12147,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Session is not waiting for parent confirmation" });
       }
 
-      const updatedParentSessionResult: any = await supabase
-        .from("scheduled_sessions")
-        .update({
-          parent_confirmed: true,
-          tutor_confirmed: true,
-          status: "confirmed",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", sessionId)
-        .select(SCHEDULED_SESSION_SELECT)
-        .single();
+      const updatedParentSessionResult: any = isEmergencyDbMode()
+        ? { data: (await pool.query(
+            `UPDATE public.scheduled_sessions SET parent_confirmed = true, tutor_confirmed = true,
+              status = 'confirmed', updated_at = now() WHERE id = $1 RETURNING *`,
+            [sessionId],
+          )).rows[0] || null, error: null }
+        : await supabase
+            .from("scheduled_sessions")
+            .update({
+              parent_confirmed: true,
+              tutor_confirmed: true,
+              status: "confirmed",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", sessionId)
+            .select(SCHEDULED_SESSION_SELECT)
+            .single();
       const { data: updatedSession, error: updateError } = updatedParentSessionResult;
 
       if (updateError) {
@@ -12197,11 +12205,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (String(updatedSession?.type || "").toLowerCase() === "handover") {
-        await supabase
-          .from("parent_enrollments")
-          .update({ current_step: "handover_session_confirmed", updated_at: new Date().toISOString() })
-          .eq("user_id", userId)
-          .eq("assigned_tutor_id", updatedSession?.tutor_id || null);
+        if (isEmergencyDbMode()) {
+          await pool.query(
+            `UPDATE public.parent_enrollments SET current_step = 'handover_session_confirmed', updated_at = now()
+              WHERE user_id::text = $1::text AND assigned_tutor_id::text = $2::text`,
+            [userId, updatedSession?.tutor_id || null],
+          );
+        } else {
+          await supabase
+            .from("parent_enrollments")
+            .update({ current_step: "handover_session_confirmed", updated_at: new Date().toISOString() })
+            .eq("user_id", userId)
+            .eq("assigned_tutor_id", updatedSession?.tutor_id || null);
+        }
       }
 
       res.json({
