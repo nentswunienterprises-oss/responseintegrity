@@ -1218,28 +1218,40 @@ async function resolveSandboxContextForParentStudent(options: {
 }) {
   if (!options.parentId) return false;
 
-  const query = supabase
-    .from("parent_enrollments")
-    .select("id, is_sandbox_account, parent_email, current_step, assigned_tutor_id")
-    .eq("user_id", options.parentId)
-    .order("updated_at", { ascending: false })
-    .limit(1);
-
-  if (options.studentId) {
-    query.eq("assigned_student_id", options.studentId);
+  let enrollment: any = null;
+  let enrollmentError: any = null;
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `SELECT id, is_sandbox_account, parent_email, current_step, assigned_tutor_id
+         FROM public.parent_enrollments
+        WHERE user_id::text = $1::text
+          AND ($2::text IS NULL OR assigned_student_id::text = $2::text)
+        ORDER BY updated_at DESC LIMIT 1`,
+      [options.parentId, options.studentId || null],
+    );
+    enrollment = result.rows[0] || null;
+  } else {
+    const query = supabase
+      .from("parent_enrollments")
+      .select("id, is_sandbox_account, parent_email, current_step, assigned_tutor_id")
+      .eq("user_id", options.parentId)
+      .order("updated_at", { ascending: false })
+      .limit(1);
+    if (options.studentId) query.eq("assigned_student_id", options.studentId);
+    const result = await query.maybeSingle();
+    enrollment = result.data;
+    enrollmentError = result.error;
   }
 
-  const { data: enrollment, error } = await query.maybeSingle();
-  if (!error && enrollment) {
-    if (isSandboxLikeEnrollment(enrollment, options.tutorId || enrollment?.assigned_tutor_id)) {
-      return true;
-    }
+  if (!enrollmentError && enrollment &&
+      isSandboxLikeEnrollment(enrollment, options.tutorId || enrollment.assigned_tutor_id)) {
+    return true;
   }
 
   if (options.studentId) {
     try {
       const student = await storage.getStudent(options.studentId);
-      if (isHeuristicSandboxStudent(student, options.tutorId || (enrollment as any)?.assigned_tutor_id)) {
+      if (isHeuristicSandboxStudent(student, options.tutorId || enrollment?.assigned_tutor_id)) {
         return true;
       }
     } catch (err) {
@@ -2451,6 +2463,58 @@ async function upsertMembershipMonth(options: {
   const monthKey = toMonthKey(normalizedMonthStartIso);
   const nowIso = new Date().toISOString();
 
+  if (isEmergencyDbMode()) {
+    const isSandbox = !!options.isSandbox;
+    const existingResult = await pool.query(
+      `SELECT * FROM public.membership_months
+        WHERE parent_id::text = $1::text AND student_id::text = $2::text
+          AND month_key = $3 AND is_sandbox = $4 LIMIT 1`,
+      [options.parentId, options.studentId, monthKey, isSandbox],
+    );
+    const existing = existingResult.rows[0];
+    if (existing) {
+      if (!existing.enrollment_id && options.enrollmentId) {
+        const linked = await pool.query(
+          `UPDATE public.membership_months SET enrollment_id = $2, updated_at = now()
+            WHERE id = $1 AND enrollment_id IS NULL RETURNING *`,
+          [existing.id, options.enrollmentId],
+        );
+        return linked.rows[0] || existing;
+      }
+      return existing;
+    }
+    let enrollment: any = null;
+    if (options.enrollmentId) {
+      enrollment = (await pool.query(
+        `SELECT package_key FROM public.parent_enrollments WHERE id = $1 LIMIT 1`,
+        [options.enrollmentId],
+      )).rows[0] || null;
+    } else {
+      enrollment = (await pool.query(
+        `SELECT id, package_key FROM public.parent_enrollments
+          WHERE user_id::text = $1::text AND assigned_student_id::text = $2::text
+          ORDER BY updated_at DESC LIMIT 1`,
+        [options.parentId, options.studentId],
+      )).rows[0] || null;
+    }
+    const servicePackage = getMonthlyServicePackage(options.packageKey || enrollment?.package_key || DEFAULT_MONTHLY_PACKAGE_KEY);
+    const inserted = await pool.query(
+      `INSERT INTO public.membership_months
+        (parent_id, student_id, enrollment_id, month_start, month_key, package_key,
+         planned_sessions_per_week, session_price, specialist_per_session_amount,
+         platform_per_session_amount, specialist_earned_amount, specialist_payable_amount,
+         payout_status, session_quota, sessions_used, sessions_remaining, status, is_sandbox,
+         created_at, updated_at)
+       VALUES ($1,$2,$3,$4::date,$4,$5,$6,$7,$8,$9,0,0,'accruing',$10,0,$10,'active',$11,now(),now())
+       RETURNING *`,
+      [options.parentId, options.studentId, options.enrollmentId || enrollment?.id || null, monthKey,
+       servicePackage.key, servicePackage.plannedSessionsPerWeek, SESSION_PRICE_ZAR,
+       SPECIALIST_SESSION_SHARE_ZAR, RESPONSE_INTEGRITY_SESSION_SHARE_ZAR,
+       servicePackage.sessionsPerMonth, isSandbox],
+    );
+    return inserted.rows[0] || null;
+  }
+
   const { data: existing } = await supabase
     .from("membership_months")
     .select("*")
@@ -2879,6 +2943,84 @@ async function recordSessionBillingEvent(options: {
   metadata?: Record<string, unknown>;
   effectiveAtIso?: string | null;
 }) {
+  if (isEmergencyDbMode()) {
+    const effectiveAtIso = options.effectiveAtIso || new Date().toISOString();
+    let monthStartIso = getMonthStartIso(effectiveAtIso);
+    if (!monthStartIso) return null;
+    const enrollmentResult = options.enrollmentId
+      ? await pool.query(`SELECT id, is_sandbox_account, parent_email, current_step, assigned_tutor_id, package_key, package_sessions, planned_sessions_per_week FROM public.parent_enrollments WHERE id = $1 LIMIT 1`, [options.enrollmentId])
+      : await pool.query(`SELECT id, is_sandbox_account, parent_email, current_step, assigned_tutor_id, package_key, package_sessions, planned_sessions_per_week FROM public.parent_enrollments WHERE user_id::text = $1::text ORDER BY updated_at DESC LIMIT 1`, [options.parentId]);
+    const enrollment = enrollmentResult.rows[0] || null;
+    const isSandboxEvent = isSandboxPaymentEnrollment(enrollment);
+    if (isSandboxEvent) {
+      const cycles = await pool.query(
+        `SELECT * FROM public.membership_months WHERE parent_id::text = $1::text AND student_id::text = $2::text AND is_sandbox = true ORDER BY month_key DESC, created_at DESC LIMIT 2`,
+        [options.parentId, options.studentId],
+      );
+      const cycle = selectAuthoritativeSandboxCycle(cycles.rows, options.parentId, options.studentId);
+      const requestedKey = String(options.metadata?.monthKey || "").trim();
+      const cycleKey = options.eventType === "renewal_payment" && isSandboxCycleKey(requestedKey)
+        ? requestedKey : String(cycle?.month_key || "");
+      if (!cycleKey) return null;
+      monthStartIso = `${cycleKey}T00:00:00.000Z`;
+    }
+    const monthKey = toMonthKey(monthStartIso);
+    let membershipResult = await pool.query(
+      `SELECT * FROM public.membership_months
+        WHERE parent_id::text = $1::text AND student_id::text = $2::text
+          AND month_key = $3 AND is_sandbox = $4 LIMIT 1`,
+      [options.parentId, options.studentId, monthKey, isSandboxEvent],
+    );
+    let membership = membershipResult.rows[0] || null;
+    if (!membership && enrollment) {
+      const servicePackage = getMonthlyServicePackage(enrollment.package_key || DEFAULT_MONTHLY_PACKAGE_KEY);
+      membershipResult = await pool.query(
+        `INSERT INTO public.membership_months
+          (parent_id, student_id, enrollment_id, month_start, month_key, package_key,
+           planned_sessions_per_week, session_price, specialist_per_session_amount,
+           platform_per_session_amount, specialist_earned_amount, specialist_payable_amount,
+           payout_status, session_quota, sessions_used, sessions_remaining, status, is_sandbox)
+         VALUES ($1,$2,$3,$4::date,$4,$5,$6,$7,$8,$9,0,0,'accruing',$10,0,$10,'active',$11)
+         RETURNING *`,
+        [options.parentId, options.studentId, options.enrollmentId || enrollment.id, monthKey,
+         servicePackage.key, servicePackage.plannedSessionsPerWeek, SESSION_PRICE_ZAR,
+         SPECIALIST_SESSION_SHARE_ZAR, RESPONSE_INTEGRITY_SESSION_SHARE_ZAR,
+         servicePackage.sessionsPerMonth, isSandboxEvent],
+      );
+      membership = membershipResult.rows[0] || null;
+    }
+    if (!membership) return null;
+    const existing = await pool.query(
+      `SELECT id FROM public.session_billing_events WHERE session_id::text = $1::text AND event_type = $2 LIMIT 1`,
+      [options.sessionId, options.eventType],
+    );
+    if (!existing.rows[0]) {
+      await pool.query(
+        `INSERT INTO public.session_billing_events
+          (session_id, parent_id, student_id, enrollment_id, event_type, actor_role, actor_id,
+           billing_impact, credits_delta, reason_codes, reason_note, metadata, is_sandbox, effective_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12::jsonb,$13,$14::timestamptz,now())`,
+        [options.sessionId, options.parentId, options.studentId, options.enrollmentId || enrollment?.id || null,
+         options.eventType, options.actorRole, options.actorId, options.billingImpact, options.creditsDelta,
+         JSON.stringify(options.reasonCodes || []), options.reasonNote || null,
+         JSON.stringify(options.metadata || {}), isSandboxEvent, effectiveAtIso],
+      );
+      if (isSandboxEvent && options.billingImpact !== "none") {
+        const delta = Math.abs(Number(options.creditsDelta || 0));
+        const used = options.billingImpact === "consume"
+          ? Math.min(Number(membership.session_quota || 0), Number(membership.sessions_used || 0) + delta)
+          : Math.max(0, Number(membership.sessions_used || 0) - delta);
+        await pool.query(
+          `UPDATE public.membership_months SET sessions_used = $1, sessions_remaining = GREATEST(0, session_quota - $1), updated_at = now() WHERE id = $2`,
+          [used, membership.id],
+        );
+      }
+    }
+    return await getMonthlySessionQuotaSnapshot({
+      parentId: options.parentId, studentId: options.studentId, referenceIso: monthStartIso,
+      isSandboxContext: isSandboxEvent,
+    });
+  }
   const effectiveAtIso = options.effectiveAtIso || new Date().toISOString();
   let monthStartIso = getMonthStartIso(effectiveAtIso);
   if (!monthStartIso) return null;
@@ -3560,6 +3702,28 @@ async function resolveEnrollmentIdForSession(session: any) {
   const studentId = String(session?.student_id || "").trim();
   if (!parentId) return null;
 
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `SELECT id FROM public.parent_enrollments
+        WHERE user_id::text = $1::text
+          AND ($2::text IS NULL OR assigned_tutor_id::text = $2::text)
+          AND ($3::text IS NULL OR assigned_student_id::text = $3::text)
+        ORDER BY updated_at DESC LIMIT 1`,
+      [parentId, tutorId || null, studentId || null],
+    );
+    if (result.rows[0]?.id) return result.rows[0].id;
+    if (studentId) {
+      const fallback = await pool.query(
+        `SELECT id FROM public.parent_enrollments
+          WHERE user_id::text = $1::text AND ($2::text IS NULL OR assigned_tutor_id::text = $2::text)
+          ORDER BY updated_at DESC LIMIT 1`,
+        [parentId, tutorId || null],
+      );
+      return fallback.rows[0]?.id || null;
+    }
+    return null;
+  }
+
   let enrollmentQuery = supabase
     .from("parent_enrollments")
     .select("id")
@@ -3831,6 +3995,75 @@ async function applyRenewalTransactionToMembershipMonth(transaction: any) {
 
   if (!renewal || !monthKey || !parentId) {
     return null;
+  }
+
+  if (isEmergencyDbMode()) {
+    const enrollmentId = String(transaction?.enrollment_id || "").trim();
+    const enrollmentResult = enrollmentId
+      ? await pool.query(
+          `SELECT id, user_id, assigned_tutor_id, student_full_name, student_grade, parent_email,
+                  is_sandbox_account, current_step, package_key, package_sessions, planned_sessions_per_week,
+                  assigned_student_id, next_package_key
+             FROM public.parent_enrollments WHERE id = $1 LIMIT 1`,
+          [enrollmentId],
+        )
+      : await pool.query(
+          `SELECT id, user_id, assigned_tutor_id, student_full_name, student_grade, parent_email,
+                  is_sandbox_account, current_step, package_key, package_sessions, planned_sessions_per_week,
+                  assigned_student_id, next_package_key
+             FROM public.parent_enrollments WHERE user_id::text = $1::text
+             ORDER BY updated_at DESC LIMIT 1`,
+          [parentId],
+        );
+    const enrollment = enrollmentResult.rows[0] || null;
+    if (!studentId && enrollment) {
+      const student = await resolveCanonicalStudentForEnrollment(enrollment);
+      studentId = String(student?.id || enrollment.assigned_student_id || "").trim();
+    }
+    if (!studentId) return null;
+    const isSandboxTransaction = isSandboxPaymentEnrollment(enrollment);
+    const existingResult = await pool.query(
+      `SELECT * FROM public.membership_months
+        WHERE parent_id::text = $1::text AND student_id::text = $2::text
+          AND month_key = $3 AND is_sandbox = $4 LIMIT 1`,
+      [parentId, studentId, monthKey, isSandboxTransaction],
+    );
+    let month = existingResult.rows[0] || null;
+    if (!month) {
+      month = await upsertMembershipMonth({
+        parentId, studentId, enrollmentId: enrollmentId || enrollment?.id || null,
+        monthStartIso: `${monthKey}T00:00:00.000Z`,
+        isSandbox: isSandboxTransaction, packageKey: servicePackage.key,
+      });
+    }
+    if (!month) return null;
+    const renewalSessionId = `renewal-${monthKey}-${parentId}-${studentId}`;
+    const eventExists = await pool.query(
+      `SELECT id FROM public.session_billing_events WHERE session_id::text = $1::text AND event_type = 'renewal_payment' LIMIT 1`,
+      [renewalSessionId],
+    );
+    if (!eventExists.rows[0]) {
+      await pool.query(
+        `INSERT INTO public.session_billing_events
+          (session_id, parent_id, student_id, enrollment_id, event_type, actor_role, actor_id,
+           billing_impact, credits_delta, reason_codes, reason_note, metadata, is_sandbox, effective_at, created_at)
+         VALUES ($1,$2,$3,$4,'renewal_payment','system','system','restore',$5,$6::jsonb,$7,$8::jsonb,$9,$10::timestamptz,now())`,
+        [renewalSessionId, parentId, studentId, enrollmentId || enrollment?.id || null,
+         servicePackage.sessionsPerMonth, JSON.stringify(["renewal"]), "Monthly renewal payment applied",
+         JSON.stringify({ monthKey, renewal: true, packageKey: servicePackage.key, transactionId: String(transaction?.id || "") }),
+         isSandboxTransaction, String(transaction?.paid_at || new Date().toISOString())],
+      );
+    }
+    const reset = await pool.query(
+      `UPDATE public.membership_months
+          SET sessions_used = 0, sessions_remaining = $1, session_quota = $1,
+              package_key = $2, planned_sessions_per_week = $3,
+              specialist_earned_amount = 0, specialist_payable_amount = 0,
+              payout_status = 'accruing', status = 'active', updated_at = now()
+        WHERE id = $4 RETURNING *`,
+      [servicePackage.sessionsPerMonth, servicePackage.key, servicePackage.plannedSessionsPerWeek, month.id],
+    );
+    return reset.rows[0] || month;
   }
 
   const enrollmentId = String(transaction?.enrollment_id || "").trim();
@@ -11896,11 +12129,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Missing sessionId" });
       }
 
-      const parentSessionResult: any = await supabase
-        .from("scheduled_sessions")
-        .select(SCHEDULED_SESSION_SELECT)
-        .eq("id", sessionId)
-        .maybeSingle();
+      const parentSessionResult: any = isEmergencyDbMode()
+        ? { data: (await pool.query(`SELECT * FROM public.scheduled_sessions WHERE id = $1 LIMIT 1`, [sessionId])).rows[0] || null, error: null }
+        : await supabase
+            .from("scheduled_sessions")
+            .select(SCHEDULED_SESSION_SELECT)
+            .eq("id", sessionId)
+            .maybeSingle();
       const { data: session, error: sessionError } = parentSessionResult;
 
       if (sessionError || !session) {
@@ -11914,17 +12149,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Session is not waiting for parent confirmation" });
       }
 
-      const updatedParentSessionResult: any = await supabase
-        .from("scheduled_sessions")
-        .update({
-          parent_confirmed: true,
-          tutor_confirmed: true,
-          status: "confirmed",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", sessionId)
-        .select(SCHEDULED_SESSION_SELECT)
-        .single();
+      const updatedParentSessionResult: any = isEmergencyDbMode()
+        ? { data: (await pool.query(
+            `UPDATE public.scheduled_sessions SET parent_confirmed = true, tutor_confirmed = true,
+              status = 'confirmed', updated_at = now() WHERE id = $1 RETURNING *`,
+            [sessionId],
+          )).rows[0] || null, error: null }
+        : await supabase
+            .from("scheduled_sessions")
+            .update({
+              parent_confirmed: true,
+              tutor_confirmed: true,
+              status: "confirmed",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", sessionId)
+            .select(SCHEDULED_SESSION_SELECT)
+            .single();
       const { data: updatedSession, error: updateError } = updatedParentSessionResult;
 
       if (updateError) {
@@ -11966,11 +12207,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (String(updatedSession?.type || "").toLowerCase() === "handover") {
-        await supabase
-          .from("parent_enrollments")
-          .update({ current_step: "handover_session_confirmed", updated_at: new Date().toISOString() })
-          .eq("user_id", userId)
-          .eq("assigned_tutor_id", updatedSession?.tutor_id || null);
+        if (isEmergencyDbMode()) {
+          await pool.query(
+            `UPDATE public.parent_enrollments SET current_step = 'handover_session_confirmed', updated_at = now()
+              WHERE user_id::text = $1::text AND assigned_tutor_id::text = $2::text`,
+            [userId, updatedSession?.tutor_id || null],
+          );
+        } else {
+          await supabase
+            .from("parent_enrollments")
+            .update({ current_step: "handover_session_confirmed", updated_at: new Date().toISOString() })
+            .eq("user_id", userId)
+            .eq("assigned_tutor_id", updatedSession?.tutor_id || null);
+        }
       }
 
       res.json({
@@ -15856,12 +16105,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Action must be 'confirm', 'reschedule', or 'cancel'" });
       }
 
-      const parentTrainingSessionLookupResult: any = await supabase
-        .from("scheduled_sessions")
-        .select(SCHEDULED_SESSION_SELECT)
-        .eq("id", sessionId)
-        .eq("type", "training")
-        .maybeSingle();
+      const parentTrainingSessionLookupResult: any = isEmergencyDbMode()
+        ? { data: (await pool.query(`SELECT * FROM public.scheduled_sessions WHERE id = $1 AND type = 'training' LIMIT 1`, [sessionId])).rows[0] || null, error: null }
+        : await supabase
+            .from("scheduled_sessions")
+            .select(SCHEDULED_SESSION_SELECT)
+            .eq("id", sessionId)
+            .eq("type", "training")
+            .maybeSingle();
       const { data: session, error: sessionError } = parentTrainingSessionLookupResult;
 
       if (sessionError || !session) {
@@ -15889,24 +16140,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(400).json({ message: "This training session can no longer be cancelled" });
         }
 
-        const parentTrainingCancelResult: any = await supabase
-          .from("scheduled_sessions")
-          .update({
-            status: "cancelled",
-            parent_confirmed: false,
-            tutor_confirmed: false,
-            google_calendar_id: null,
-            google_event_id: null,
-            google_meet_url: null,
-            google_conference_id: null,
-            google_meet_space_name: null,
-            google_meet_code: null,
-            host_account_id: null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", sessionId)
-          .select(SCHEDULED_SESSION_SELECT)
-          .single();
+        const parentTrainingCancelResult: any = isEmergencyDbMode()
+          ? { data: (await pool.query(
+              `UPDATE public.scheduled_sessions SET status = 'cancelled', parent_confirmed = false, tutor_confirmed = false,
+                google_calendar_id = NULL, google_event_id = NULL, google_meet_url = NULL, google_conference_id = NULL,
+                google_meet_space_name = NULL, google_meet_code = NULL, host_account_id = NULL, updated_at = now()
+               WHERE id = $1 RETURNING *`,
+              [sessionId],
+            )).rows[0] || null, error: null }
+          : await supabase
+              .from("scheduled_sessions")
+              .update({
+                status: "cancelled",
+                parent_confirmed: false,
+                tutor_confirmed: false,
+                google_calendar_id: null,
+                google_event_id: null,
+                google_meet_url: null,
+                google_conference_id: null,
+                google_meet_space_name: null,
+                google_meet_code: null,
+                host_account_id: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", sessionId)
+              .select(SCHEDULED_SESSION_SELECT)
+              .single();
         const { data: cancelledSession, error: cancelError } = parentTrainingCancelResult;
 
         if (cancelError || !cancelledSession) {
@@ -16045,63 +16304,89 @@ export async function registerRoutes(app: Express): Promise<Server> {
         let isSandboxReschedule = false;
         try {
           if (enrollmentIdForReschedule) {
-            const { data: linkedEnrollment } = await supabase
-              .from("parent_enrollments")
-              .select("id, is_sandbox_account, parent_email, current_step")
-              .eq("id", enrollmentIdForReschedule)
-              .maybeSingle();
+            const linkedEnrollment = isEmergencyDbMode()
+              ? (await pool.query(
+                  `SELECT id, is_sandbox_account, parent_email, current_step FROM public.parent_enrollments WHERE id = $1 LIMIT 1`,
+                  [enrollmentIdForReschedule],
+                )).rows[0] || null
+              : (await supabase
+                  .from("parent_enrollments")
+                  .select("id, is_sandbox_account, parent_email, current_step")
+                  .eq("id", enrollmentIdForReschedule)
+                  .maybeSingle()).data;
             isSandboxReschedule = isSandboxPaymentEnrollment(linkedEnrollment);
           }
         } catch (err) {
           console.error("Failed to resolve enrollment for reschedule sandbox check:", err);
         }
 
-        const { data: rescheduleEvents } = await supabase
-          .from("session_billing_events")
-          .select("id")
-          .eq("session_id", String(sessionId))
-          .eq("event_type", "reschedule_parent")
-          .gte("effective_at", `${monthStart}T00:00:00.000Z`)
-          .lt("effective_at", `${nextMonth}T00:00:00.000Z`)
-          .eq("is_sandbox", isSandboxReschedule);
+        const rescheduleEvents = isEmergencyDbMode()
+          ? (await pool.query(
+              `SELECT id FROM public.session_billing_events
+                WHERE session_id::text = $1 AND event_type = 'reschedule_parent'
+                  AND effective_at >= $2::timestamptz AND effective_at < $3::timestamptz
+                  AND is_sandbox = $4`,
+              [String(sessionId), `${monthStart}T00:00:00.000Z`, `${nextMonth}T00:00:00.000Z`, isSandboxReschedule],
+            )).rows
+          : (await supabase
+              .from("session_billing_events")
+              .select("id")
+              .eq("session_id", String(sessionId))
+              .eq("event_type", "reschedule_parent")
+              .gte("effective_at", `${monthStart}T00:00:00.000Z`)
+              .lt("effective_at", `${nextMonth}T00:00:00.000Z`)
+              .eq("is_sandbox", isSandboxReschedule)).data;
         if ((rescheduleEvents || []).length >= RESCHEDULE_LIMIT_PER_SESSION_PER_MONTH) {
           return res.status(409).json({
             message: `This session has reached the ${RESCHEDULE_LIMIT_PER_SESSION_PER_MONTH} reschedule limit for the month. COO override is required.`,
           });
         }
 
-        const parentTrainingRescheduleResult: any = await supabase
-          .from("scheduled_sessions")
-          .update({
-            scheduled_time: nextStart,
-            scheduled_end: addMinutesToIso(nextStart, TRAINING_SESSION_DURATION_MINUTES),
-            timezone,
-            parent_confirmed: true,
-            tutor_confirmed: false,
-            status: "pending_tutor_confirmation",
-            google_calendar_id: null,
-            google_event_id: null,
-            google_meet_url: null,
-            google_conference_id: null,
-            google_meet_space_name: null,
-            google_meet_code: null,
-            host_account_id: null,
-            recording_file_id: null,
-            recording_detected_at: null,
-            recording_status: "not_expected_yet",
-            transcript_file_id: null,
-            transcript_detected_at: null,
-            transcript_status: "not_expected_yet",
-            attendance_report_file_id: null,
-            cohost_sync_status: "not_configured",
-            cohost_sync_error: null,
-            last_artifact_sync_at: null,
-            last_meet_sync_error: null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", sessionId)
-          .select(SCHEDULED_SESSION_SELECT)
-          .single();
+        const parentTrainingRescheduleResult: any = isEmergencyDbMode()
+          ? { data: (await pool.query(
+              `UPDATE public.scheduled_sessions SET scheduled_time = $2, scheduled_end = $3, timezone = $4,
+                parent_confirmed = true, tutor_confirmed = false, status = 'pending_tutor_confirmation',
+                google_calendar_id = NULL, google_event_id = NULL, google_meet_url = NULL, google_conference_id = NULL,
+                google_meet_space_name = NULL, google_meet_code = NULL, host_account_id = NULL,
+                recording_file_id = NULL, recording_detected_at = NULL, recording_status = 'not_expected_yet',
+                transcript_file_id = NULL, transcript_detected_at = NULL, transcript_status = 'not_expected_yet',
+                attendance_report_file_id = NULL, cohost_sync_status = 'not_configured', cohost_sync_error = NULL,
+                last_artifact_sync_at = NULL, last_meet_sync_error = NULL, updated_at = now()
+               WHERE id = $1 RETURNING *`,
+              [sessionId, nextStart, addMinutesToIso(nextStart, TRAINING_SESSION_DURATION_MINUTES), timezone],
+            )).rows[0] || null, error: null }
+          : await supabase
+              .from("scheduled_sessions")
+              .update({
+                scheduled_time: nextStart,
+                scheduled_end: addMinutesToIso(nextStart, TRAINING_SESSION_DURATION_MINUTES),
+                timezone,
+                parent_confirmed: true,
+                tutor_confirmed: false,
+                status: "pending_tutor_confirmation",
+                google_calendar_id: null,
+                google_event_id: null,
+                google_meet_url: null,
+                google_conference_id: null,
+                google_meet_space_name: null,
+                google_meet_code: null,
+                host_account_id: null,
+                recording_file_id: null,
+                recording_detected_at: null,
+                recording_status: "not_expected_yet",
+                transcript_file_id: null,
+                transcript_detected_at: null,
+                transcript_status: "not_expected_yet",
+                attendance_report_file_id: null,
+                cohost_sync_status: "not_configured",
+                cohost_sync_error: null,
+                last_artifact_sync_at: null,
+                last_meet_sync_error: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", sessionId)
+              .select(SCHEDULED_SESSION_SELECT)
+              .single();
         const { data: updatedSession, error: updateError } = parentTrainingRescheduleResult;
 
         if (updateError || !updatedSession) {
@@ -16149,17 +16434,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      const parentTrainingConfirmResult: any = await supabase
-        .from("scheduled_sessions")
-        .update({
-          parent_confirmed: true,
-          tutor_confirmed: true,
-          status: "confirmed",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", sessionId)
-        .select(SCHEDULED_SESSION_SELECT)
-        .single();
+      const parentTrainingConfirmResult: any = isEmergencyDbMode()
+        ? { data: (await pool.query(
+            `UPDATE public.scheduled_sessions SET parent_confirmed = true, tutor_confirmed = true,
+              status = 'confirmed', updated_at = now() WHERE id = $1 RETURNING *`,
+            [sessionId],
+          )).rows[0] || null, error: null }
+        : await supabase
+            .from("scheduled_sessions")
+            .update({
+              parent_confirmed: true,
+              tutor_confirmed: true,
+              status: "confirmed",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", sessionId)
+            .select(SCHEDULED_SESSION_SELECT)
+            .single();
       const { data: updatedSession, error: updateError } = parentTrainingConfirmResult;
 
       if (updateError || !updatedSession) {
@@ -16960,51 +17251,199 @@ export async function registerRoutes(app: Express): Promise<Server> {
     parentId: string | null;
     audience: CommunicationAudience;
   }) => {
+    if (isEmergencyDbMode()) {
+      const existingResult = await pool.query(
+        `SELECT * FROM public.student_communication_threads
+          WHERE student_id = $1 AND audience = $2 LIMIT 1`,
+        [studentId, audience],
+      );
+      const existing = existingResult.rows[0];
+      if (existing) {
+        if (String(existing.tutor_id || "") !== String(tutorId || "") ||
+            String(existing.parent_id || "") !== String(parentId || "")) {
+          const updated = await pool.query(
+            `UPDATE public.student_communication_threads
+                SET tutor_id = $2, parent_id = $3, updated_at = now()
+              WHERE id = $1 RETURNING *`,
+            [existing.id, tutorId, parentId],
+          );
+          return updated.rows[0];
+        }
+        return existing;
+      }
+      const inserted = await pool.query(
+        `INSERT INTO public.student_communication_threads (student_id, tutor_id, parent_id, audience)
+         VALUES ($1,$2,$3,$4) RETURNING *`,
+        [studentId, tutorId, parentId, audience],
+      );
+      return inserted.rows[0];
+    }
+
     const { data: existing, error: existingError } = await supabase
       .from("student_communication_threads")
       .select("*")
       .eq("student_id", studentId)
       .eq("audience", audience)
       .maybeSingle();
-
     if (existingError) throw existingError;
-
     if (existing) {
       const needsUpdate =
         String(existing.tutor_id || "") !== String(tutorId || "") ||
         String(existing.parent_id || "") !== String(parentId || "");
-
       if (needsUpdate) {
         const { data: updated, error: updateError } = await supabase
           .from("student_communication_threads")
-          .update({
-            tutor_id: tutorId,
-            parent_id: parentId,
-            updated_at: new Date().toISOString(),
-          })
+          .update({ tutor_id: tutorId, parent_id: parentId, updated_at: new Date().toISOString() })
           .eq("id", existing.id)
           .select("*")
           .single();
-
         if (updateError) throw updateError;
         return updated;
       }
-
       return existing;
     }
-
     const { data: inserted, error: insertError } = await supabase
       .from("student_communication_threads")
-      .insert({
-        student_id: studentId,
-        tutor_id: tutorId,
-        parent_id: parentId,
-        audience,
-      })
+      .insert({ student_id: studentId, tutor_id: tutorId, parent_id: parentId, audience })
+      .select("*")
+      .single();
+    if (insertError) throw insertError;
+    return inserted;
+  };
+
+  const createStudentCommunicationMessage = async ({
+    student,
+    parentId,
+    audience,
+    senderRole,
+    senderUserId,
+    senderStudentUserId,
+    replyToMessageId,
+    message,
+  }: {
+    student: any;
+    parentId: string | null;
+    audience: CommunicationAudience;
+    senderRole: "tutor" | "parent" | "student";
+    senderUserId?: string | null;
+    senderStudentUserId?: string | null;
+    replyToMessageId?: string | null;
+    message: string;
+  }) => {
+    const thread = await ensureStudentCommunicationThread({
+      studentId: student.id,
+      tutorId: student.tutorId,
+      parentId,
+      audience,
+    });
+
+    if (isEmergencyDbMode()) {
+      let normalizedReplyToMessageId: string | null = null;
+      if (replyToMessageId) {
+        const target = await pool.query(
+          `SELECT id FROM public.student_communication_messages
+            WHERE id = $1 AND thread_id = $2 AND student_id = $3 AND audience = $4 LIMIT 1`,
+          [replyToMessageId, thread.id, student.id, audience],
+        );
+        if (!target.rows[0]) throw new Error("Reply target is no longer available");
+        normalizedReplyToMessageId = target.rows[0].id;
+      }
+      const readColumn = senderRole === "tutor" ? "read_by_tutor_at" :
+        senderRole === "parent" ? "read_by_parent_at" : "read_by_student_at";
+      const insertedResult = await pool.query(
+        `INSERT INTO public.student_communication_messages
+          (thread_id, student_id, tutor_id, parent_id, audience, sender_role, sender_user_id,
+           reply_to_message_id, message, ${readColumn})
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()) RETURNING *`,
+        [thread.id, student.id, student.tutorId, parentId, audience, senderRole,
+         senderUserId || null, normalizedReplyToMessageId, message],
+      );
+      const inserted = insertedResult.rows[0];
+      await pool.query(
+        `UPDATE public.student_communication_threads SET updated_at = now(), parent_id = $2, tutor_id = $3 WHERE id = $1`,
+        [thread.id, parentId, student.tutorId],
+      );
+      if ((senderRole === "parent" || senderRole === "student") && student?.tutorId) {
+        await pool.query(
+          `INSERT INTO public.notifications (recipient_user_id, actor_user_id, channel, title, message, link, entity_type, entity_id, is_read)
+           VALUES ($1,$2,'informational',$3,$4,$5,'student_communication',$6,false)`,
+          [student.tutorId, senderUserId || null, `Message from ${senderRole === "parent" ? "Parent" : String(student?.name || "Student").trim() || "Student"}`, message, "/operational/tutor/my-pod", inserted.id],
+        );
+      }
+      return inserted;
+    }
+
+    let normalizedReplyToMessageId: string | null = null;
+    if (replyToMessageId) {
+      const { data: replyTarget, error: replyTargetError } = await supabase
+        .from("student_communication_messages")
+        .select("id")
+        .eq("id", replyToMessageId)
+        .eq("thread_id", thread.id)
+        .eq("student_id", student.id)
+        .eq("audience", audience)
+        .maybeSingle();
+
+      if (replyTargetError) throw replyTargetError;
+      if (!replyTarget) {
+        throw new Error("Reply target is no longer available");
+      }
+
+      normalizedReplyToMessageId = replyTarget.id;
+    }
+
+    const timestamp = new Date().toISOString();
+    const payload: Record<string, any> = {
+      thread_id: thread.id,
+      student_id: student.id,
+      tutor_id: student.tutorId,
+      parent_id: parentId,
+      audience,
+      sender_role: senderRole,
+      sender_user_id: senderUserId || null,
+      sender_student_user_id: senderStudentUserId || null,
+      reply_to_message_id: normalizedReplyToMessageId,
+      message,
+    };
+
+    if (senderRole === "tutor") payload.read_by_tutor_at = timestamp;
+    if (senderRole === "parent") payload.read_by_parent_at = timestamp;
+    if (senderRole === "student") payload.read_by_student_at = timestamp;
+
+    const { data: inserted, error: insertError } = await supabase
+      .from("student_communication_messages")
+      .insert(payload)
       .select("*")
       .single();
 
     if (insertError) throw insertError;
+
+    await supabase
+      .from("student_communication_threads")
+      .update({ updated_at: timestamp, parent_id: parentId, tutor_id: student.tutorId })
+      .eq("id", thread.id);
+
+    const tutor = student?.tutorId ? await storage.getUser(student.tutorId) : null;
+    const senderLabel =
+      senderRole === "tutor"
+        ? getDisplayNameForUser(tutor, "Tutor")
+        : senderRole === "parent"
+          ? "Parent"
+          : String(student?.name || "Student").trim() || "Student";
+
+    if ((senderRole === "parent" || senderRole === "student") && student?.tutorId) {
+      await storage.createNotification({
+        recipientUserId: student.tutorId,
+        actorUserId: senderUserId || undefined,
+        channel: "informational",
+        title: `Message from ${senderLabel}`,
+        message,
+        link: "/operational/tutor/my-pod",
+        entityType: "student_communication",
+        entityId: inserted.id,
+      } as any);
+    }
+
     return inserted;
   };
 
@@ -17156,106 +17595,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         },
       },
     };
-  };
-
-  const createStudentCommunicationMessage = async ({
-    student,
-    parentId,
-    audience,
-    senderRole,
-    senderUserId,
-    senderStudentUserId,
-    replyToMessageId,
-    message,
-  }: {
-    student: any;
-    parentId: string | null;
-    audience: CommunicationAudience;
-    senderRole: "tutor" | "parent" | "student";
-    senderUserId?: string | null;
-    senderStudentUserId?: string | null;
-    replyToMessageId?: string | null;
-    message: string;
-  }) => {
-    const thread = await ensureStudentCommunicationThread({
-      studentId: student.id,
-      tutorId: student.tutorId,
-      parentId,
-      audience,
-    });
-
-    let normalizedReplyToMessageId: string | null = null;
-    if (replyToMessageId) {
-      const { data: replyTarget, error: replyTargetError } = await supabase
-        .from("student_communication_messages")
-        .select("id")
-        .eq("id", replyToMessageId)
-        .eq("thread_id", thread.id)
-        .eq("student_id", student.id)
-        .eq("audience", audience)
-        .maybeSingle();
-
-      if (replyTargetError) throw replyTargetError;
-      if (!replyTarget) {
-        throw new Error("Reply target is no longer available");
-      }
-
-      normalizedReplyToMessageId = replyTarget.id;
-    }
-
-    const timestamp = new Date().toISOString();
-    const payload: Record<string, any> = {
-      thread_id: thread.id,
-      student_id: student.id,
-      tutor_id: student.tutorId,
-      parent_id: parentId,
-      audience,
-      sender_role: senderRole,
-      sender_user_id: senderUserId || null,
-      sender_student_user_id: senderStudentUserId || null,
-      reply_to_message_id: normalizedReplyToMessageId,
-      message,
-    };
-
-    if (senderRole === "tutor") payload.read_by_tutor_at = timestamp;
-    if (senderRole === "parent") payload.read_by_parent_at = timestamp;
-    if (senderRole === "student") payload.read_by_student_at = timestamp;
-
-    const { data: inserted, error: insertError } = await supabase
-      .from("student_communication_messages")
-      .insert(payload)
-      .select("*")
-      .single();
-
-    if (insertError) throw insertError;
-
-    await supabase
-      .from("student_communication_threads")
-      .update({ updated_at: timestamp, parent_id: parentId, tutor_id: student.tutorId })
-      .eq("id", thread.id);
-
-    const tutor = student?.tutorId ? await storage.getUser(student.tutorId) : null;
-    const senderLabel =
-      senderRole === "tutor"
-        ? getDisplayNameForUser(tutor, "Tutor")
-        : senderRole === "parent"
-          ? "Parent"
-          : String(student?.name || "Student").trim() || "Student";
-
-    if ((senderRole === "parent" || senderRole === "student") && student?.tutorId) {
-      await storage.createNotification({
-        recipientUserId: student.tutorId,
-        actorUserId: senderUserId || undefined,
-        channel: "informational",
-        title: `Message from ${senderLabel}`,
-        message,
-        link: "/operational/tutor/my-pod",
-        entityType: "student_communication",
-        entityId: inserted.id,
-      } as any);
-    }
-
-    return inserted;
   };
 
   const getStudentDashboardStats = async (studentId: string) => {
@@ -28677,7 +29016,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
 
-      if (process.env.VERCEL_ENV === "preview") {
+      if (process.env.VERCEL_ENV === "preview" || isEmergencyDbMode()) {
         const existingEnrollmentResult = await pool.query(
           `SELECT id
              FROM public.parent_enrollments
@@ -28719,7 +29058,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Lead creation is now handled after signup, not enrollment.
 
-      if (process.env.VERCEL_ENV === "preview") {
+      if (process.env.VERCEL_ENV === "preview" || isEmergencyDbMode()) {
           // Preview uses the authoritative PostgreSQL path because Proof has no service-role key.
         const topicSignalScores = Object.fromEntries(
           Object.entries(topicResponseRecommendations).map(([topic, value]) => [topic, (value as any).scores])
@@ -31004,6 +31343,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const parentId = (req as any).dbUser.id;
       console.log("🎓 Generate student code request from parent:", parentId);
 
+      if (isEmergencyDbMode()) {
+        const enrollmentResult = await pool.query(
+          `SELECT proposal_id FROM public.parent_enrollments
+            WHERE user_id = $1 AND proposal_id IS NOT NULL
+            ORDER BY updated_at DESC LIMIT 1`,
+          [parentId],
+        );
+        const proposalId = enrollmentResult.rows[0]?.proposal_id;
+        if (!proposalId) return res.status(404).json({ message: "No proposal found" });
+        const proposalResult = await pool.query(
+          `SELECT id, accepted_at, parent_code FROM public.onboarding_proposals WHERE id = $1 LIMIT 1`,
+          [proposalId],
+        );
+        const proposal = proposalResult.rows[0];
+        if (!proposal?.accepted_at) return res.status(400).json({ message: "Proposal not yet accepted" });
+        if (proposal.parent_code) return res.json({ parentCode: proposal.parent_code });
+        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+          const parentCode = Array.from({ length: 8 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+          const updateResult = await pool.query(
+            `UPDATE public.onboarding_proposals
+                SET parent_code = $2, updated_at = now()
+              WHERE id = $1
+                AND NOT EXISTS (SELECT 1 FROM public.onboarding_proposals WHERE parent_code = $2)
+            RETURNING parent_code`,
+            [proposal.id, parentCode],
+          );
+          if (updateResult.rows[0]) return res.json({ parentCode: updateResult.rows[0].parent_code });
+        }
+        return res.status(500).json({ message: "Failed to generate student code" });
+      }
+
       // Get the latest enrollment that has a linked proposal.
       const { data: enrollment, error: enrollmentError } = await supabase
         .from("parent_enrollments")
@@ -31101,6 +31472,51 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const parentId = (req as any).dbUser.id;
       const { reason } = req.body; // Optional decline reason
+
+      if (isEmergencyDbMode()) {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const enrollmentResult = await client.query(
+            `SELECT id, status, proposal_id FROM public.parent_enrollments
+              WHERE user_id = $1 AND status = 'proposal_sent' AND proposal_id IS NOT NULL
+              ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`,
+            [parentId],
+          );
+          const enrollment = enrollmentResult.rows[0];
+          if (!enrollment?.proposal_id) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ message: "No pending proposal found" });
+          }
+          const proposalResult = await client.query(
+            `SELECT tutor_id FROM public.onboarding_proposals WHERE id = $1 LIMIT 1`,
+            [enrollment.proposal_id],
+          );
+          await client.query(
+            `UPDATE public.parent_enrollments SET status = 'assigned', updated_at = now() WHERE id = $1`,
+            [enrollment.id],
+          );
+          await client.query(
+            `UPDATE public.onboarding_proposals
+                SET declined_at = now(), decline_reason = $2, updated_at = now()
+              WHERE id = $1`,
+            [enrollment.proposal_id, reason || null],
+          );
+          await client.query("COMMIT");
+          await safeSendPush(proposalResult.rows[0]?.tutor_id, {
+            title: "Proposal declined",
+            body: "A parent declined your onboarding proposal. Open Response Integrity to revise the next step.",
+            url: "/operational/tutor/pod",
+            tag: `tutor-proposal-declined-${enrollment.proposal_id}`,
+          }, "tutor proposal declined");
+          return res.json({ message: "Proposal declined. Your tutor will be notified.", status: "assigned" });
+        } catch (error) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          throw error;
+        } finally {
+          client.release();
+        }
+      }
 
       // Get latest pending proposal enrollment for this parent.
       const { data: enrollment, error: enrollmentError } = await supabase
@@ -31311,11 +31727,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!scheduledKey && requestedPackageKey === current.key) {
         return res.status(409).json({ message: "That package is already active." });
       }
-      const { error: updateError } = await supabase
-        .from("parent_enrollments")
-        .update({ next_package_key: requestedPackageKey === current.key ? null : requestedPackageKey, updated_at: new Date().toISOString() })
-        .eq("id", enrollment.id);
-      if (updateError) throw updateError;
+      if (isEmergencyDbMode()) {
+        await pool.query(
+          `UPDATE public.parent_enrollments SET next_package_key = $2, updated_at = now() WHERE id = $1`,
+          [enrollment.id, requestedPackageKey === current.key ? null : requestedPackageKey],
+        );
+      } else {
+        const { error: updateError } = await supabase
+          .from("parent_enrollments")
+          .update({ next_package_key: requestedPackageKey === current.key ? null : requestedPackageKey, updated_at: new Date().toISOString() })
+          .eq("id", enrollment.id);
+        if (updateError) throw updateError;
+      }
       return res.json({
         message: requestedPackageKey === current.key ? "Your current package will continue." : "Package change saved for the next package cycle.",
         current: { key: current.key, sessions: current.sessionsPerMonth },
@@ -31391,18 +31814,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         monthKey = nextCycleKey;
       }
 
-      let existingRenewalPaymentQuery = supabase
-        .from("payment_transactions")
-        .select("*")
-        .eq("parent_id", parentId)
-        .eq("provider", PAYMENT_PROVIDER_PAYFAST)
-        .eq("payment_status", "paid")
-        .eq("enrollment_id", enrollment.id)
-        .contains("raw_payload", { renewal: true, month_key: monthKey });
-
-      const { data: existingRenewalPayment } = await existingRenewalPaymentQuery
-        .limit(1)
-        .maybeSingle();
+      const existingRenewalPayment = isEmergencyDbMode()
+        ? (await pool.query(
+            `SELECT * FROM public.payment_transactions
+              WHERE parent_id::text = $1::text AND provider = $2 AND payment_status = 'paid'
+                AND enrollment_id::text = $3::text AND raw_payload @> $4::jsonb
+              ORDER BY created_at DESC LIMIT 1`,
+            [parentId, PAYMENT_PROVIDER_PAYFAST, enrollment.id, JSON.stringify({ renewal: true, month_key: monthKey })],
+          )).rows[0] || null
+        : (await supabase
+            .from("payment_transactions")
+            .select("*")
+            .eq("parent_id", parentId)
+            .eq("provider", PAYMENT_PROVIDER_PAYFAST)
+            .eq("payment_status", "paid")
+            .eq("enrollment_id", enrollment.id)
+            .contains("raw_payload", { renewal: true, month_key: monthKey })
+            .limit(1)
+            .maybeSingle()).data;
 
       if (existingRenewalPayment) {
         await applyRenewalTransactionToMembershipMonth(existingRenewalPayment);
@@ -31414,36 +31843,55 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (useSandbox && req.body?.completeSandboxPayment === true) {
-        const { data: pendingRenewal, error: pendingRenewalError } = await supabase
-          .from("payment_transactions")
-          .select("*")
-          .eq("parent_id", parentId)
-          .eq("enrollment_id", enrollment.id)
-          .eq("provider", PAYMENT_PROVIDER_PAYFAST)
-          .eq("payment_status", "pending")
-          .contains("raw_payload", { renewal: true, month_key: monthKey })
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
+        const pendingRenewalResult = isEmergencyDbMode()
+          ? { data: (await pool.query(
+              `SELECT * FROM public.payment_transactions
+                WHERE parent_id::text = $1::text AND enrollment_id::text = $2::text
+                  AND provider = $3 AND payment_status = 'pending'
+                  AND raw_payload @> $4::jsonb
+                ORDER BY created_at DESC LIMIT 1`,
+              [parentId, enrollment.id, PAYMENT_PROVIDER_PAYFAST, JSON.stringify({ renewal: true, month_key: monthKey })],
+            )).rows[0] || null, error: null }
+          : await supabase
+              .from("payment_transactions")
+              .select("*")
+              .eq("parent_id", parentId)
+              .eq("enrollment_id", enrollment.id)
+              .eq("provider", PAYMENT_PROVIDER_PAYFAST)
+              .eq("payment_status", "pending")
+              .contains("raw_payload", { renewal: true, month_key: monthKey })
+              .order("created_at", { ascending: false })
+              .limit(1)
+              .maybeSingle();
+        const { data: pendingRenewal, error: pendingRenewalError } = pendingRenewalResult;
         if (pendingRenewalError || !pendingRenewal) {
           return res.status(409).json({ message: "Sandbox renewal checkout has not been prepared yet." });
         }
         const completedAt = new Date().toISOString();
-        const { data: completedRenewal, error: completionError } = await supabase
-          .from("payment_transactions")
-          .update({
-            payment_status: "paid",
-            payment_date: completedAt,
-            paid_at: completedAt,
-            updated_at: completedAt,
-            raw_payload: {
-              ...(pendingRenewal.raw_payload && typeof pendingRenewal.raw_payload === "object" ? pendingRenewal.raw_payload : {}),
-              sandbox_simulated: true,
-            },
-          })
-          .eq("id", pendingRenewal.id)
-          .select("*")
-          .single();
+        const completionResult = isEmergencyDbMode()
+          ? { data: (await pool.query(
+              `UPDATE public.payment_transactions
+                  SET payment_status = 'paid', payment_date = $2, paid_at = $2, updated_at = $2,
+                      raw_payload = COALESCE(raw_payload, '{}'::jsonb) || '{"sandbox_simulated":true}'::jsonb
+                WHERE id = $1 RETURNING *`,
+              [pendingRenewal.id, completedAt],
+            )).rows[0] || null, error: null }
+          : await supabase
+              .from("payment_transactions")
+              .update({
+                payment_status: "paid",
+                payment_date: completedAt,
+                paid_at: completedAt,
+                updated_at: completedAt,
+                raw_payload: {
+                  ...(pendingRenewal.raw_payload && typeof pendingRenewal.raw_payload === "object" ? pendingRenewal.raw_payload : {}),
+                  sandbox_simulated: true,
+                },
+              })
+              .eq("id", pendingRenewal.id)
+              .select("*")
+              .single();
+        const { data: completedRenewal, error: completionError } = completionResult;
         if (completionError || !completedRenewal) {
           return res.status(500).json({ message: "Failed to complete Sandbox renewal." });
         }
@@ -31460,37 +31908,50 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const payfastConfig = getPayfastConfig(useSandbox);
       const nowIso = new Date().toISOString();
 
-      const { data: savedPayment, error: paymentSaveError } = await supabase
-        .from("payment_transactions")
-        .insert({
-          parent_id: parentId,
-          enrollment_id: enrollment.id,
-          student_id: studentId,
-          provider: PAYMENT_PROVIDER_PAYFAST,
-          payment_status: "pending",
-          plan: servicePackage.label,
-          amount: servicePackage.amountZar.toFixed(2),
-          currency: "ZAR",
-          tutor_share: servicePackage.specialistAllocationZar.toFixed(2),
-          platform_share: servicePackage.responseIntegrityAllocationZar.toFixed(2),
-          package_key: servicePackage.key,
-          package_sessions: servicePackage.sessionsPerMonth,
-          planned_sessions_per_week: servicePackage.plannedSessionsPerWeek,
-          session_price: SESSION_PRICE_ZAR,
-          merchant_reference: merchantReference,
-          item_name: `${servicePackage.label} Renewal`,
-          item_description: buildPackagePaymentDescription(enrollment.student_full_name, servicePackage.key),
-          raw_payload: {
-            payfast_mode: useSandbox ? "sandbox" : "live",
-            renewal: true,
-            month_key: monthKey,
-            package_key: servicePackage.key,
-          },
-          created_at: nowIso,
-          updated_at: nowIso,
-        })
-        .select("*")
-        .single();
+      const savedPaymentResult = isEmergencyDbMode()
+        ? { data: (await pool.query(
+            `INSERT INTO public.payment_transactions
+              (parent_id, enrollment_id, student_id, provider, payment_status, plan, amount, currency,
+               tutor_share, platform_share, package_key, package_sessions, planned_sessions_per_week,
+               session_price, merchant_reference, item_name, item_description, raw_payload, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,'pending',$5,$6,'ZAR',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18)
+             RETURNING *`,
+            [parentId, enrollment.id, studentId, PAYMENT_PROVIDER_PAYFAST, servicePackage.label,
+             servicePackage.amountZar.toFixed(2), servicePackage.specialistAllocationZar.toFixed(2),
+             servicePackage.responseIntegrityAllocationZar.toFixed(2), servicePackage.key,
+             servicePackage.sessionsPerMonth, servicePackage.plannedSessionsPerWeek, SESSION_PRICE_ZAR,
+             merchantReference, `${servicePackage.label} Renewal`,
+             buildPackagePaymentDescription(enrollment.student_full_name, servicePackage.key),
+             JSON.stringify({ payfast_mode: useSandbox ? "sandbox" : "live", renewal: true, month_key: monthKey, package_key: servicePackage.key }),
+             nowIso, nowIso],
+          )).rows[0] || null, error: null }
+        : await supabase
+            .from("payment_transactions")
+            .insert({
+              parent_id: parentId,
+              enrollment_id: enrollment.id,
+              student_id: studentId,
+              provider: PAYMENT_PROVIDER_PAYFAST,
+              payment_status: "pending",
+              plan: servicePackage.label,
+              amount: servicePackage.amountZar.toFixed(2),
+              currency: "ZAR",
+              tutor_share: servicePackage.specialistAllocationZar.toFixed(2),
+              platform_share: servicePackage.responseIntegrityAllocationZar.toFixed(2),
+              package_key: servicePackage.key,
+              package_sessions: servicePackage.sessionsPerMonth,
+              planned_sessions_per_week: servicePackage.plannedSessionsPerWeek,
+              session_price: SESSION_PRICE_ZAR,
+              merchant_reference: merchantReference,
+              item_name: `${servicePackage.label} Renewal`,
+              item_description: buildPackagePaymentDescription(enrollment.student_full_name, servicePackage.key),
+              raw_payload: { payfast_mode: useSandbox ? "sandbox" : "live", renewal: true, month_key: monthKey, package_key: servicePackage.key },
+              created_at: nowIso,
+              updated_at: nowIso,
+            })
+            .select("*")
+            .single();
+      const { data: savedPayment, error: paymentSaveError } = savedPaymentResult;
 
       if (paymentSaveError || !savedPayment) {
         console.error("Error saving renewal payment transaction:", paymentSaveError);
@@ -33446,11 +33907,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let studentRecord = await resolveCanonicalStudentForEnrollment(enrollment);
 
       if (!studentRecord && enrollment?.proposal_id) {
-        const { data: proposalStudent } = await supabase
-          .from("onboarding_proposals")
-          .select("student_id")
-          .eq("id", enrollment.proposal_id)
-          .maybeSingle();
+        const proposalStudent = isEmergencyDbMode()
+          ? (await pool.query(
+              `SELECT student_id FROM public.onboarding_proposals WHERE id = $1 LIMIT 1`,
+              [enrollment.proposal_id],
+            )).rows[0] || null
+          : (await supabase
+              .from("onboarding_proposals")
+              .select("student_id")
+              .eq("id", enrollment.proposal_id)
+              .maybeSingle()).data;
 
         if (proposalStudent?.student_id) {
           const proposalLinkedStudent = await storage.getStudent(String(proposalStudent.student_id));
@@ -33983,6 +34449,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const { feedback } = req.body;
 
+      if (isEmergencyDbMode()) {
+        const existing = await pool.query(
+          `SELECT id, parent_id, report_type FROM public.parent_reports WHERE id = $1 LIMIT 1`,
+          [id],
+        );
+        const row = existing.rows[0];
+        if (!row || String(row.parent_id) !== String((req as any).dbUser.id)) {
+          return res.status(404).json({ message: "Report not found" });
+        }
+        if (row.report_type !== "monthly") {
+          return res.status(400).json({ message: "Feedback is only available for monthly reports" });
+        }
+        const updated = await pool.query(
+          `UPDATE public.parent_reports SET parent_feedback = $2, parent_feedback_at = now()
+            WHERE id = $1 RETURNING *`,
+          [id, feedback],
+        );
+        return res.json(updated.rows[0]);
+      }
+
       const { data: existingReport, error: existingReportError } = await supabase
         .from("parent_reports")
         .select("id, parent_id, report_type")
@@ -34019,6 +34505,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/parent/broadcasts", isAuthenticated, requireRole(["parent"]), async (req: Request, res: Response) => {
     try {
       const userCreatedAt = (req as any).dbUser?.createdAt;
+      if (isEmergencyDbMode()) {
+        const createdAt = (req as any).dbUser?.createdAt || null;
+        const broadcasts = await pool.query(
+          `SELECT * FROM public.broadcasts
+            WHERE visibility = 'all'
+              AND ($1::timestamptz IS NULL OR created_at >= $1::timestamptz)
+            ORDER BY created_at DESC`,
+          [createdAt],
+        );
+        return res.json(broadcasts.rows || []);
+      }
+
       let query = supabase
         .from("broadcasts")
         .select("*")

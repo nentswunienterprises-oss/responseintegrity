@@ -81,10 +81,20 @@ export async function captureDemandParent(client: any, storage: any, input: {
   if (firstLead) return { code, lead: firstLead };
   let encounterId: string | undefined;
   if (link?.owner_user_id && input.email) {
-    const { data: encounter, error: encounterError } = await client.from("encounters").select("id")
-      .eq("affiliate_id", link.owner_user_id).eq("parent_email", input.email).order("created_at", { ascending: false }).limit(1).maybeSingle();
-    if (encounterError) throw new Error(encounterError.message);
-    encounterId = encounter?.id;
+    if (useHubDatabase) {
+      const encounter = await pool.query(
+        `SELECT id FROM public.encounters
+          WHERE affiliate_id = $1 AND parent_email = $2
+          ORDER BY created_at DESC LIMIT 1`,
+        [link.owner_user_id, input.email],
+      );
+      encounterId = encounter.rows[0]?.id;
+    } else {
+      const { data: encounter, error: encounterError } = await client.from("encounters").select("id")
+        .eq("affiliate_id", link.owner_user_id).eq("parent_email", input.email).order("created_at", { ascending: false }).limit(1).maybeSingle();
+      if (encounterError) throw new Error(encounterError.message);
+      encounterId = encounter?.id;
+    }
   }
   const lead = await storage.createLead(link?.owner_user_id || null, input.userId, encounterId, {
     leadType: "parent", fullName: input.fullName, productionLinkCode: code,

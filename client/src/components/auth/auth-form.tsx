@@ -145,8 +145,9 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
 
       if (mode === "signup") {
         const authMode = await getAuthMode();
-        const directSpecialistSession =
-          role === "tutor" && (authMode.emergencyDbMode || authMode.proofDbAuthMode);
+        const directEmergencySignup =
+          (role === "tutor" && (authMode.emergencyDbMode || authMode.proofDbAuthMode)) ||
+          (role === "parent" && authMode.emergencyDbMode);
         // Determine tracking_source: 'affiliate' if code present, else 'organic'
         let trackingSource = urlTrackingSource;
         if (!trackingSource) {
@@ -178,7 +179,7 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
           throw new Error(data.message || "Signup failed");
         }
         
-        if (directSpecialistSession) {
+        if (directEmergencySignup) {
           // The direct server session is authoritative at this point. Purge any
           // prior-account queries before exposing the new authenticated user.
           clearAllCache();
@@ -194,7 +195,9 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
 
           toast({
             title: "Welcome!",
-            description: "Your specialist account is ready and you are signed in.",
+            description: role === "parent"
+              ? "Your parent account is ready and you are signed in."
+              : "Your specialist account is ready and you are signed in.",
           });
         } else if (data.sessionEstablished) {
           // Supabase returned a valid session, so complete signup as a signed-in

@@ -22,6 +22,7 @@ import { isEmergencyDbMode, isProofDbAuthMode, shouldUseEmergencyDbAuthForRole }
 import {
   authenticateEmergencyUser,
   createEmergencyTutorAccount,
+  createEmergencyParentAccount,
   emergencyExpectedRoleMatches,
   isPreviewProofPersonaEmail,
   isPreviewSyntheticSandboxPersonaEmail,
@@ -343,6 +344,61 @@ export async function setupAuth(app: Express) {
             return res.status(409).json({ message: "An account with this email already exists." });
           }
           console.error(proofTutorDbAuth ? "[PROOF SIGNUP] failed" : "[EMERGENCY SIGNUP] failed", error instanceof Error ? error.message : "unknown error");
+          return res.status(500).json({ message: "Failed to create account" });
+        }
+      }
+
+      if (role === "parent" && isEmergencyDbMode()) {
+        if (password.length < 6) {
+          return res.status(400).json({ message: "Password must be at least 6 characters" });
+        }
+        if (!first_name.trim() || !last_name.trim()) {
+          return res.status(400).json({ message: "First name and last name are required" });
+        }
+        try {
+          const user = await createEmergencyParentAccount(pool, {
+            email: normalizedEmail,
+            password,
+            firstName: first_name.trim(),
+            lastName: last_name.trim(),
+            trackingSource: tracking_source,
+            trackingCampaign: tracking_campaign,
+          });
+          try {
+            await captureDemandParent(serverSupabase, storage, {
+              userId: user.id,
+              fullName: `${first_name.trim()} ${last_name.trim()}`.trim() || normalizedEmail.split("@")[0],
+              email: normalizedEmail,
+              code: productionLink?.production_link_code || affiliate_code || (req.session as any).affiliateCode,
+              source: tracking_source || (req.session as any).trackingSource,
+              campaign: tracking_campaign || (req.session as any).trackingCampaign,
+            });
+          } catch (captureError) {
+            console.error("[EMERGENCY PARENT SIGNUP] demand attribution capture failed", captureError);
+          }
+          (req.session as any).userId = user.id;
+          (req.session as any).email = user.email;
+          delete (req.session as any).accessToken;
+          req.session.touch();
+          return req.session.save((err) => {
+            if (err) {
+              console.error("[EMERGENCY PARENT SIGNUP] session save error", err);
+              return res.status(500).json({ message: "Account created, but the sign-in session could not be established." });
+            }
+            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+            return res.status(201).json({
+              user: { id: user.id, email: user.email, role: user.role },
+              dbUser: user,
+              redirectUrl: "/client/parent/gateway",
+              emergencyDbSession: true,
+              message: "Signup successful",
+            });
+          });
+        } catch (error) {
+          if ((error as { code?: string })?.code === "DUPLICATE_EMAIL") {
+            return res.status(409).json({ message: "An account with this email already exists." });
+          }
+          console.error("[EMERGENCY PARENT SIGNUP] failed", error instanceof Error ? error.message : "unknown error");
           return res.status(500).json({ message: "Failed to create account" });
         }
       }
