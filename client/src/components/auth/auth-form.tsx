@@ -230,8 +230,9 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
 
       if (mode === "login") {
         const authMode = await getAuthMode();
-        const directSpecialistSession =
-          role === "tutor" && (authMode.emergencyDbMode || authMode.proofDbAuthMode);
+        const directDbSession =
+          (role === "tutor" && (authMode.emergencyDbMode || authMode.proofDbAuthMode)) ||
+          (role === "parent" && authMode.emergencyDbMode);
         // Call backend signin endpoint with role validation
         const response = await fetch(`${API_URL}/api/auth/signin`, {
           method: "POST",
@@ -246,7 +247,7 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
           throw new Error(data.message || "Login failed");
         }
 
-        if (!directSpecialistSession) {
+        if (!directDbSession) {
           const { data: loginData, error: supabaseError } = await supabase.auth.signInWithPassword({ email, password });
           if (supabaseError) {
             console.warn("Supabase client signin failed:", supabaseError.message);
