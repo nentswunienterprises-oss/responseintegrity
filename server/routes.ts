@@ -31589,18 +31589,24 @@ undefined  const getStudentDashboardStats = async (studentId: string) => {
         monthKey = nextCycleKey;
       }
 
-      let existingRenewalPaymentQuery = supabase
-        .from("payment_transactions")
-        .select("*")
-        .eq("parent_id", parentId)
-        .eq("provider", PAYMENT_PROVIDER_PAYFAST)
-        .eq("payment_status", "paid")
-        .eq("enrollment_id", enrollment.id)
-        .contains("raw_payload", { renewal: true, month_key: monthKey });
-
-      const { data: existingRenewalPayment } = await existingRenewalPaymentQuery
-        .limit(1)
-        .maybeSingle();
+      const existingRenewalPayment = isEmergencyDbMode()
+        ? (await pool.query(
+            `SELECT * FROM public.payment_transactions
+              WHERE parent_id::text = $1::text AND provider = $2 AND payment_status = 'paid'
+                AND enrollment_id::text = $3::text AND raw_payload @> $4::jsonb
+              ORDER BY created_at DESC LIMIT 1`,
+            [parentId, PAYMENT_PROVIDER_PAYFAST, enrollment.id, JSON.stringify({ renewal: true, month_key: monthKey })],
+          )).rows[0] || null
+        : (await supabase
+            .from("payment_transactions")
+            .select("*")
+            .eq("parent_id", parentId)
+            .eq("provider", PAYMENT_PROVIDER_PAYFAST)
+            .eq("payment_status", "paid")
+            .eq("enrollment_id", enrollment.id)
+            .contains("raw_payload", { renewal: true, month_key: monthKey })
+            .limit(1)
+            .maybeSingle()).data;
 
       if (existingRenewalPayment) {
         await applyRenewalTransactionToMembershipMonth(existingRenewalPayment);
@@ -31612,36 +31618,55 @@ undefined  const getStudentDashboardStats = async (studentId: string) => {
       }
 
       if (useSandbox && req.body?.completeSandboxPayment === true) {
-        const { data: pendingRenewal, error: pendingRenewalError } = await supabase
-          .from("payment_transactions")
-          .select("*")
-          .eq("parent_id", parentId)
-          .eq("enrollment_id", enrollment.id)
-          .eq("provider", PAYMENT_PROVIDER_PAYFAST)
-          .eq("payment_status", "pending")
-          .contains("raw_payload", { renewal: true, month_key: monthKey })
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
+        const pendingRenewalResult = isEmergencyDbMode()
+          ? { data: (await pool.query(
+              `SELECT * FROM public.payment_transactions
+                WHERE parent_id::text = $1::text AND enrollment_id::text = $2::text
+                  AND provider = $3 AND payment_status = 'pending'
+                  AND raw_payload @> $4::jsonb
+                ORDER BY created_at DESC LIMIT 1`,
+              [parentId, enrollment.id, PAYMENT_PROVIDER_PAYFAST, JSON.stringify({ renewal: true, month_key: monthKey })],
+            )).rows[0] || null, error: null }
+          : await supabase
+              .from("payment_transactions")
+              .select("*")
+              .eq("parent_id", parentId)
+              .eq("enrollment_id", enrollment.id)
+              .eq("provider", PAYMENT_PROVIDER_PAYFAST)
+              .eq("payment_status", "pending")
+              .contains("raw_payload", { renewal: true, month_key: monthKey })
+              .order("created_at", { ascending: false })
+              .limit(1)
+              .maybeSingle();
+        const { data: pendingRenewal, error: pendingRenewalError } = pendingRenewalResult;
         if (pendingRenewalError || !pendingRenewal) {
           return res.status(409).json({ message: "Sandbox renewal checkout has not been prepared yet." });
         }
         const completedAt = new Date().toISOString();
-        const { data: completedRenewal, error: completionError } = await supabase
-          .from("payment_transactions")
-          .update({
-            payment_status: "paid",
-            payment_date: completedAt,
-            paid_at: completedAt,
-            updated_at: completedAt,
-            raw_payload: {
-              ...(pendingRenewal.raw_payload && typeof pendingRenewal.raw_payload === "object" ? pendingRenewal.raw_payload : {}),
-              sandbox_simulated: true,
-            },
-          })
-          .eq("id", pendingRenewal.id)
-          .select("*")
-          .single();
+        const completionResult = isEmergencyDbMode()
+          ? { data: (await pool.query(
+              `UPDATE public.payment_transactions
+                  SET payment_status = 'paid', payment_date = $2, paid_at = $2, updated_at = $2,
+                      raw_payload = COALESCE(raw_payload, '{}'::jsonb) || '{"sandbox_simulated":true}'::jsonb
+                WHERE id = $1 RETURNING *`,
+              [pendingRenewal.id, completedAt],
+            )).rows[0] || null, error: null }
+          : await supabase
+              .from("payment_transactions")
+              .update({
+                payment_status: "paid",
+                payment_date: completedAt,
+                paid_at: completedAt,
+                updated_at: completedAt,
+                raw_payload: {
+                  ...(pendingRenewal.raw_payload && typeof pendingRenewal.raw_payload === "object" ? pendingRenewal.raw_payload : {}),
+                  sandbox_simulated: true,
+                },
+              })
+              .eq("id", pendingRenewal.id)
+              .select("*")
+              .single();
+        const { data: completedRenewal, error: completionError } = completionResult;
         if (completionError || !completedRenewal) {
           return res.status(500).json({ message: "Failed to complete Sandbox renewal." });
         }
@@ -31658,37 +31683,50 @@ undefined  const getStudentDashboardStats = async (studentId: string) => {
       const payfastConfig = getPayfastConfig(useSandbox);
       const nowIso = new Date().toISOString();
 
-      const { data: savedPayment, error: paymentSaveError } = await supabase
-        .from("payment_transactions")
-        .insert({
-          parent_id: parentId,
-          enrollment_id: enrollment.id,
-          student_id: studentId,
-          provider: PAYMENT_PROVIDER_PAYFAST,
-          payment_status: "pending",
-          plan: servicePackage.label,
-          amount: servicePackage.amountZar.toFixed(2),
-          currency: "ZAR",
-          tutor_share: servicePackage.specialistAllocationZar.toFixed(2),
-          platform_share: servicePackage.responseIntegrityAllocationZar.toFixed(2),
-          package_key: servicePackage.key,
-          package_sessions: servicePackage.sessionsPerMonth,
-          planned_sessions_per_week: servicePackage.plannedSessionsPerWeek,
-          session_price: SESSION_PRICE_ZAR,
-          merchant_reference: merchantReference,
-          item_name: `${servicePackage.label} Renewal`,
-          item_description: buildPackagePaymentDescription(enrollment.student_full_name, servicePackage.key),
-          raw_payload: {
-            payfast_mode: useSandbox ? "sandbox" : "live",
-            renewal: true,
-            month_key: monthKey,
-            package_key: servicePackage.key,
-          },
-          created_at: nowIso,
-          updated_at: nowIso,
-        })
-        .select("*")
-        .single();
+      const savedPaymentResult = isEmergencyDbMode()
+        ? { data: (await pool.query(
+            `INSERT INTO public.payment_transactions
+              (parent_id, enrollment_id, student_id, provider, payment_status, plan, amount, currency,
+               tutor_share, platform_share, package_key, package_sessions, planned_sessions_per_week,
+               session_price, merchant_reference, item_name, item_description, raw_payload, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,'pending',$5,$6,'ZAR',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18)
+             RETURNING *`,
+            [parentId, enrollment.id, studentId, PAYMENT_PROVIDER_PAYFAST, servicePackage.label,
+             servicePackage.amountZar.toFixed(2), servicePackage.specialistAllocationZar.toFixed(2),
+             servicePackage.responseIntegrityAllocationZar.toFixed(2), servicePackage.key,
+             servicePackage.sessionsPerMonth, servicePackage.plannedSessionsPerWeek, SESSION_PRICE_ZAR,
+             merchantReference, `${servicePackage.label} Renewal`,
+             buildPackagePaymentDescription(enrollment.student_full_name, servicePackage.key),
+             JSON.stringify({ payfast_mode: useSandbox ? "sandbox" : "live", renewal: true, month_key: monthKey, package_key: servicePackage.key }),
+             nowIso, nowIso],
+          )).rows[0] || null, error: null }
+        : await supabase
+            .from("payment_transactions")
+            .insert({
+              parent_id: parentId,
+              enrollment_id: enrollment.id,
+              student_id: studentId,
+              provider: PAYMENT_PROVIDER_PAYFAST,
+              payment_status: "pending",
+              plan: servicePackage.label,
+              amount: servicePackage.amountZar.toFixed(2),
+              currency: "ZAR",
+              tutor_share: servicePackage.specialistAllocationZar.toFixed(2),
+              platform_share: servicePackage.responseIntegrityAllocationZar.toFixed(2),
+              package_key: servicePackage.key,
+              package_sessions: servicePackage.sessionsPerMonth,
+              planned_sessions_per_week: servicePackage.plannedSessionsPerWeek,
+              session_price: SESSION_PRICE_ZAR,
+              merchant_reference: merchantReference,
+              item_name: `${servicePackage.label} Renewal`,
+              item_description: buildPackagePaymentDescription(enrollment.student_full_name, servicePackage.key),
+              raw_payload: { payfast_mode: useSandbox ? "sandbox" : "live", renewal: true, month_key: monthKey, package_key: servicePackage.key },
+              created_at: nowIso,
+              updated_at: nowIso,
+            })
+            .select("*")
+            .single();
+      const { data: savedPayment, error: paymentSaveError } = savedPaymentResult;
 
       if (paymentSaveError || !savedPayment) {
         console.error("Error saving renewal payment transaction:", paymentSaveError);
