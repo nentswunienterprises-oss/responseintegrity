@@ -1786,10 +1786,6 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getPushSubscriptionsByUser(userId: string): Promise<PushSubscriptionRecord[]> {
-    if (isEmergencyDbMode()) {
-      const result = await pool.query(`SELECT * FROM public.push_subscriptions WHERE user_id = $1`, [userId]);
-      return result.rows.map(transformSnakeToCamel) as PushSubscriptionRecord[];
-    }
     const { data, error } = await supabase
       .from("push_subscriptions")
       .select("*")
@@ -1803,10 +1799,6 @@ export class SupabaseStorage implements IStorage {
   }
 
   async deletePushSubscriptionByEndpoint(endpoint: string): Promise<void> {
-    if (isEmergencyDbMode()) {
-      await pool.query(`DELETE FROM public.push_subscriptions WHERE endpoint = $1`, [endpoint]);
-      return;
-    }
     const { error } = await supabase
       .from("push_subscriptions")
       .delete()
@@ -2891,7 +2883,7 @@ export class SupabaseStorage implements IStorage {
     encounterId?: string,
     trackingData?: { trackingSource?: string; trackingCampaign?: string; leadType?: string; fullName?: string; affiliateType?: string; affiliateName?: string; productionLinkCode?: string }
   ): Promise<any> {
-    if (process.env.VERCEL_ENV === "preview") {
+    if (process.env.VERCEL_ENV === "preview" || isEmergencyDbMode()) {
       const firstAttributedLead = trackingData?.productionLinkCode
         ? await this.getFirstProductionLeadByUser(parentId)
         : null;
