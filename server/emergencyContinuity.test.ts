@@ -312,7 +312,7 @@ test("emergency mode keeps parent signup on Supabase and enables parent DB-sessi
   assert.equal(shouldUseEmergencyDbAuthForRole("parent", false), false);
 
   const authSource = readFileSync(resolve(process.cwd(), "server/supabaseAuth.ts"), "utf8");
-  assert.match(authSource, /shouldUseEmergencyDbAuthForRole\(role, isEmergencyDbMode\(\)\) \|\| proofTutorDbAuth/);
+  assert.match(authSource, /role === "tutor" && shouldUseEmergencyDbAuthForRole\(role, isEmergencyDbMode\(\)\)/);
   assert.match(authSource, /shouldUseEmergencyDbAuthForRole\(expectedRole, isEmergencyDbMode\(\)\) \|\| proofTutorDbAuth/);
   assert.doesNotMatch(authSource, /New account creation is temporarily available for specialists only/);
 
