@@ -69,5 +69,5 @@ export function isTheHubDatabaseRuntime(
 }
 
 export function shouldUseEmergencyDbAuthForRole(role: string, emergencyDbMode: boolean) {
-  return emergencyDbMode && (role === "tutor" || role === "parent");
+  return emergencyDbMode && (role === "tutor" || role === "parent" || role === "coo");
 }
