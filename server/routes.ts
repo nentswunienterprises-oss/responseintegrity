@@ -17461,7 +17461,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     };
   };
 
-undefined  const getStudentDashboardStats = async (studentId: string) => {
+  const getStudentDashboardStats = async (studentId: string) => {
     const student = await storage.getStudent(studentId);
     if (!student) {
       return {
