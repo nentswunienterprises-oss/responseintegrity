@@ -306,19 +306,20 @@ test("Proof DB auth is selected by the local Proof database target", () => {
   }), false);
 });
 
-test("emergency mode preserves Supabase parent signup and signin while specialists use DB sessions", () => {
+test("emergency mode keeps parent signup on Supabase and enables parent DB-session sign-in", () => {
   assert.equal(shouldUseEmergencyDbAuthForRole("tutor", true), true);
-  assert.equal(shouldUseEmergencyDbAuthForRole("parent", true), false);
+  assert.equal(shouldUseEmergencyDbAuthForRole("parent", true), true);
   assert.equal(shouldUseEmergencyDbAuthForRole("parent", false), false);
 
   const authSource = readFileSync(resolve(process.cwd(), "server/supabaseAuth.ts"), "utf8");
-  assert.match(authSource, /shouldUseEmergencyDbAuthForRole\(role, isEmergencyDbMode\(\)\) \|\| proofTutorDbAuth/);
+  assert.match(authSource, /role === "tutor" && shouldUseEmergencyDbAuthForRole\(role, isEmergencyDbMode\(\)\)/);
   assert.match(authSource, /shouldUseEmergencyDbAuthForRole\(expectedRole, isEmergencyDbMode\(\)\) \|\| proofTutorDbAuth/);
   assert.doesNotMatch(authSource, /New account creation is temporarily available for specialists only/);
 
   const clientSource = readFileSync(resolve(process.cwd(), "client/src/components/auth/auth-form.tsx"), "utf8");
   assert.doesNotMatch(clientSource, /authMode\.emergencyDbMode && role !== "tutor"/);
-  assert.match(clientSource, /role === "tutor" && \(authMode\.emergencyDbMode \|\| authMode\.proofDbAuthMode\)/);
+  assert.match(clientSource, /const directDbSession =[\s\S]*\(role === "parent" && authMode\.emergencyDbMode\)/);
+  assert.match(clientSource, /if \(!directDbSession\) \{/);
 });
 
 test("direct Specialist DB-session signup cannot invoke Supabase Auth", () => {
