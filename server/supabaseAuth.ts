@@ -364,12 +364,18 @@ export async function setupAuth(app: Express) {
             trackingSource: tracking_source,
             trackingCampaign: tracking_campaign,
           });
-          await pool.query(
-            `INSERT INTO public.parents (user_id, full_name, onboarding_type)
-             VALUES ($1, $2, 'pending')
-             ON CONFLICT (user_id) DO NOTHING`,
-            [user.id, `${first_name.trim()} ${last_name.trim()}`.trim()],
-          );
+          try {
+            await captureDemandParent(serverSupabase, storage, {
+              userId: user.id,
+              fullName: `${first_name.trim()} ${last_name.trim()}`.trim() || normalizedEmail.split("@")[0],
+              email: normalizedEmail,
+              code: productionLink?.production_link_code || affiliate_code || (req.session as any).affiliateCode,
+              source: tracking_source || (req.session as any).trackingSource,
+              campaign: tracking_campaign || (req.session as any).trackingCampaign,
+            });
+          } catch (captureError) {
+            console.error("[EMERGENCY PARENT SIGNUP] demand attribution capture failed", captureError);
+          }
           (req.session as any).userId = user.id;
           (req.session as any).email = user.email;
           delete (req.session as any).accessToken;
