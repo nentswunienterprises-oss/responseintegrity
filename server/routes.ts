@@ -17240,7 +17240,78 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return String(row.sender_role || "User").toUpperCase();
   };
 
-undefined  const markCommunicationThreadRead = async ({
+  const ensureStudentCommunicationThread = async ({
+    studentId,
+    tutorId,
+    parentId,
+    audience,
+  }: {
+    studentId: string;
+    tutorId: string;
+    parentId: string | null;
+    audience: CommunicationAudience;
+  }) => {
+    if (isEmergencyDbMode()) {
+      const existingResult = await pool.query(
+        `SELECT * FROM public.student_communication_threads
+          WHERE student_id = $1 AND audience = $2 LIMIT 1`,
+        [studentId, audience],
+      );
+      const existing = existingResult.rows[0];
+      if (existing) {
+        if (String(existing.tutor_id || "") !== String(tutorId || "") ||
+            String(existing.parent_id || "") !== String(parentId || "")) {
+          const updated = await pool.query(
+            `UPDATE public.student_communication_threads
+                SET tutor_id = $2, parent_id = $3, updated_at = now()
+              WHERE id = $1 RETURNING *`,
+            [existing.id, tutorId, parentId],
+          );
+          return updated.rows[0];
+        }
+        return existing;
+      }
+      const inserted = await pool.query(
+        `INSERT INTO public.student_communication_threads (student_id, tutor_id, parent_id, audience)
+         VALUES ($1,$2,$3,$4) RETURNING *`,
+        [studentId, tutorId, parentId, audience],
+      );
+      return inserted.rows[0];
+    }
+
+    const { data: existing, error: existingError } = await supabase
+      .from("student_communication_threads")
+      .select("*")
+      .eq("student_id", studentId)
+      .eq("audience", audience)
+      .maybeSingle();
+    if (existingError) throw existingError;
+    if (existing) {
+      const needsUpdate =
+        String(existing.tutor_id || "") !== String(tutorId || "") ||
+        String(existing.parent_id || "") !== String(parentId || "");
+      if (needsUpdate) {
+        const { data: updated, error: updateError } = await supabase
+          .from("student_communication_threads")
+          .update({ tutor_id: tutorId, parent_id: parentId, updated_at: new Date().toISOString() })
+          .eq("id", existing.id)
+          .select("*")
+          .single();
+        if (updateError) throw updateError;
+        return updated;
+      }
+      return existing;
+    }
+    const { data: inserted, error: insertError } = await supabase
+      .from("student_communication_threads")
+      .insert({ student_id: studentId, tutor_id: tutorId, parent_id: parentId, audience })
+      .select("*")
+      .single();
+    if (insertError) throw insertError;
+    return inserted;
+  };
+
+  const markCommunicationThreadRead = async ({
     studentId,
     audience,
     viewerRole,
