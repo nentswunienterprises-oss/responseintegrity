@@ -579,9 +579,10 @@ export async function setupAuth(app: Express) {
 
       const proofTutorDbAuth =
         expectedRole === "tutor" && isProofDbAuthMode();
-      const directTutorDbAuth = shouldUseEmergencyDbAuthForRole(expectedRole, isEmergencyDbMode()) || proofTutorDbAuth;
+      // Emergency mode verifies existing parent and specialist credentials against PostgreSQL.
+      const directDbAuth = shouldUseEmergencyDbAuthForRole(expectedRole, isEmergencyDbMode()) || proofTutorDbAuth;
 
-      if (directTutorDbAuth) {
+      if (directDbAuth) {
         const result = await authenticateEmergencyUser(pool, email, password, req.ip || "unknown");
         if ("error" in result) {
           console.warn(proofTutorDbAuth ? "[AUTH] Proof DB login not resolved directly" : "[AUTH] Emergency login rejected", {
