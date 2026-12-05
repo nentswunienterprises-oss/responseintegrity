@@ -15856,12 +15856,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Action must be 'confirm', 'reschedule', or 'cancel'" });
       }
 
-      const parentTrainingSessionLookupResult: any = await supabase
-        .from("scheduled_sessions")
-        .select(SCHEDULED_SESSION_SELECT)
-        .eq("id", sessionId)
-        .eq("type", "training")
-        .maybeSingle();
+      const parentTrainingSessionLookupResult: any = isEmergencyDbMode()
+        ? { data: (await pool.query(`SELECT * FROM public.scheduled_sessions WHERE id = $1 AND type = 'training' LIMIT 1`, [sessionId])).rows[0] || null, error: null }
+        : await supabase
+            .from("scheduled_sessions")
+            .select(SCHEDULED_SESSION_SELECT)
+            .eq("id", sessionId)
+            .eq("type", "training")
+            .maybeSingle();
       const { data: session, error: sessionError } = parentTrainingSessionLookupResult;
 
       if (sessionError || !session) {
@@ -15889,24 +15891,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(400).json({ message: "This training session can no longer be cancelled" });
         }
 
-        const parentTrainingCancelResult: any = await supabase
-          .from("scheduled_sessions")
-          .update({
-            status: "cancelled",
-            parent_confirmed: false,
-            tutor_confirmed: false,
-            google_calendar_id: null,
-            google_event_id: null,
-            google_meet_url: null,
-            google_conference_id: null,
-            google_meet_space_name: null,
-            google_meet_code: null,
-            host_account_id: null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", sessionId)
-          .select(SCHEDULED_SESSION_SELECT)
-          .single();
+        const parentTrainingCancelResult: any = isEmergencyDbMode()
+          ? { data: (await pool.query(
+              `UPDATE public.scheduled_sessions SET status = 'cancelled', parent_confirmed = false, tutor_confirmed = false,
+                google_calendar_id = NULL, google_event_id = NULL, google_meet_url = NULL, google_conference_id = NULL,
+                google_meet_space_name = NULL, google_meet_code = NULL, host_account_id = NULL, updated_at = now()
+               WHERE id = $1 RETURNING *`,
+              [sessionId],
+            )).rows[0] || null, error: null }
+          : await supabase
+              .from("scheduled_sessions")
+              .update({
+                status: "cancelled",
+                parent_confirmed: false,
+                tutor_confirmed: false,
+                google_calendar_id: null,
+                google_event_id: null,
+                google_meet_url: null,
+                google_conference_id: null,
+                google_meet_space_name: null,
+                google_meet_code: null,
+                host_account_id: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", sessionId)
+              .select(SCHEDULED_SESSION_SELECT)
+              .single();
         const { data: cancelledSession, error: cancelError } = parentTrainingCancelResult;
 
         if (cancelError || !cancelledSession) {
@@ -16045,63 +16055,89 @@ export async function registerRoutes(app: Express): Promise<Server> {
         let isSandboxReschedule = false;
         try {
           if (enrollmentIdForReschedule) {
-            const { data: linkedEnrollment } = await supabase
-              .from("parent_enrollments")
-              .select("id, is_sandbox_account, parent_email, current_step")
-              .eq("id", enrollmentIdForReschedule)
-              .maybeSingle();
+            const linkedEnrollment = isEmergencyDbMode()
+              ? (await pool.query(
+                  `SELECT id, is_sandbox_account, parent_email, current_step FROM public.parent_enrollments WHERE id = $1 LIMIT 1`,
+                  [enrollmentIdForReschedule],
+                )).rows[0] || null
+              : (await supabase
+                  .from("parent_enrollments")
+                  .select("id, is_sandbox_account, parent_email, current_step")
+                  .eq("id", enrollmentIdForReschedule)
+                  .maybeSingle()).data;
             isSandboxReschedule = isSandboxPaymentEnrollment(linkedEnrollment);
           }
         } catch (err) {
           console.error("Failed to resolve enrollment for reschedule sandbox check:", err);
         }
 
-        const { data: rescheduleEvents } = await supabase
-          .from("session_billing_events")
-          .select("id")
-          .eq("session_id", String(sessionId))
-          .eq("event_type", "reschedule_parent")
-          .gte("effective_at", `${monthStart}T00:00:00.000Z`)
-          .lt("effective_at", `${nextMonth}T00:00:00.000Z`)
-          .eq("is_sandbox", isSandboxReschedule);
+        const rescheduleEvents = isEmergencyDbMode()
+          ? (await pool.query(
+              `SELECT id FROM public.session_billing_events
+                WHERE session_id::text = $1 AND event_type = 'reschedule_parent'
+                  AND effective_at >= $2::timestamptz AND effective_at < $3::timestamptz
+                  AND is_sandbox = $4`,
+              [String(sessionId), `${monthStart}T00:00:00.000Z`, `${nextMonth}T00:00:00.000Z`, isSandboxReschedule],
+            )).rows
+          : (await supabase
+              .from("session_billing_events")
+              .select("id")
+              .eq("session_id", String(sessionId))
+              .eq("event_type", "reschedule_parent")
+              .gte("effective_at", `${monthStart}T00:00:00.000Z`)
+              .lt("effective_at", `${nextMonth}T00:00:00.000Z`)
+              .eq("is_sandbox", isSandboxReschedule)).data;
         if ((rescheduleEvents || []).length >= RESCHEDULE_LIMIT_PER_SESSION_PER_MONTH) {
           return res.status(409).json({
             message: `This session has reached the ${RESCHEDULE_LIMIT_PER_SESSION_PER_MONTH} reschedule limit for the month. COO override is required.`,
           });
         }
 
-        const parentTrainingRescheduleResult: any = await supabase
-          .from("scheduled_sessions")
-          .update({
-            scheduled_time: nextStart,
-            scheduled_end: addMinutesToIso(nextStart, TRAINING_SESSION_DURATION_MINUTES),
-            timezone,
-            parent_confirmed: true,
-            tutor_confirmed: false,
-            status: "pending_tutor_confirmation",
-            google_calendar_id: null,
-            google_event_id: null,
-            google_meet_url: null,
-            google_conference_id: null,
-            google_meet_space_name: null,
-            google_meet_code: null,
-            host_account_id: null,
-            recording_file_id: null,
-            recording_detected_at: null,
-            recording_status: "not_expected_yet",
-            transcript_file_id: null,
-            transcript_detected_at: null,
-            transcript_status: "not_expected_yet",
-            attendance_report_file_id: null,
-            cohost_sync_status: "not_configured",
-            cohost_sync_error: null,
-            last_artifact_sync_at: null,
-            last_meet_sync_error: null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", sessionId)
-          .select(SCHEDULED_SESSION_SELECT)
-          .single();
+        const parentTrainingRescheduleResult: any = isEmergencyDbMode()
+          ? { data: (await pool.query(
+              `UPDATE public.scheduled_sessions SET scheduled_time = $2, scheduled_end = $3, timezone = $4,
+                parent_confirmed = true, tutor_confirmed = false, status = 'pending_tutor_confirmation',
+                google_calendar_id = NULL, google_event_id = NULL, google_meet_url = NULL, google_conference_id = NULL,
+                google_meet_space_name = NULL, google_meet_code = NULL, host_account_id = NULL,
+                recording_file_id = NULL, recording_detected_at = NULL, recording_status = 'not_expected_yet',
+                transcript_file_id = NULL, transcript_detected_at = NULL, transcript_status = 'not_expected_yet',
+                attendance_report_file_id = NULL, cohost_sync_status = 'not_configured', cohost_sync_error = NULL,
+                last_artifact_sync_at = NULL, last_meet_sync_error = NULL, updated_at = now()
+               WHERE id = $1 RETURNING *`,
+              [sessionId, nextStart, addMinutesToIso(nextStart, TRAINING_SESSION_DURATION_MINUTES), timezone],
+            )).rows[0] || null, error: null }
+          : await supabase
+              .from("scheduled_sessions")
+              .update({
+                scheduled_time: nextStart,
+                scheduled_end: addMinutesToIso(nextStart, TRAINING_SESSION_DURATION_MINUTES),
+                timezone,
+                parent_confirmed: true,
+                tutor_confirmed: false,
+                status: "pending_tutor_confirmation",
+                google_calendar_id: null,
+                google_event_id: null,
+                google_meet_url: null,
+                google_conference_id: null,
+                google_meet_space_name: null,
+                google_meet_code: null,
+                host_account_id: null,
+                recording_file_id: null,
+                recording_detected_at: null,
+                recording_status: "not_expected_yet",
+                transcript_file_id: null,
+                transcript_detected_at: null,
+                transcript_status: "not_expected_yet",
+                attendance_report_file_id: null,
+                cohost_sync_status: "not_configured",
+                cohost_sync_error: null,
+                last_artifact_sync_at: null,
+                last_meet_sync_error: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", sessionId)
+              .select(SCHEDULED_SESSION_SELECT)
+              .single();
         const { data: updatedSession, error: updateError } = parentTrainingRescheduleResult;
 
         if (updateError || !updatedSession) {
@@ -16149,17 +16185,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      const parentTrainingConfirmResult: any = await supabase
-        .from("scheduled_sessions")
-        .update({
-          parent_confirmed: true,
-          tutor_confirmed: true,
-          status: "confirmed",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", sessionId)
-        .select(SCHEDULED_SESSION_SELECT)
-        .single();
+      const parentTrainingConfirmResult: any = isEmergencyDbMode()
+        ? { data: (await pool.query(
+            `UPDATE public.scheduled_sessions SET parent_confirmed = true, tutor_confirmed = true,
+              status = 'confirmed', updated_at = now() WHERE id = $1 RETURNING *`,
+            [sessionId],
+          )).rows[0] || null, error: null }
+        : await supabase
+            .from("scheduled_sessions")
+            .update({
+              parent_confirmed: true,
+              tutor_confirmed: true,
+              status: "confirmed",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", sessionId)
+            .select(SCHEDULED_SESSION_SELECT)
+            .single();
       const { data: updatedSession, error: updateError } = parentTrainingConfirmResult;
 
       if (updateError || !updatedSession) {
