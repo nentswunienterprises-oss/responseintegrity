@@ -17311,6 +17311,142 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return inserted;
   };
 
+  const createStudentCommunicationMessage = async ({
+    student,
+    parentId,
+    audience,
+    senderRole,
+    senderUserId,
+    senderStudentUserId,
+    replyToMessageId,
+    message,
+  }: {
+    student: any;
+    parentId: string | null;
+    audience: CommunicationAudience;
+    senderRole: "tutor" | "parent" | "student";
+    senderUserId?: string | null;
+    senderStudentUserId?: string | null;
+    replyToMessageId?: string | null;
+    message: string;
+  }) => {
+    const thread = await ensureStudentCommunicationThread({
+      studentId: student.id,
+      tutorId: student.tutorId,
+      parentId,
+      audience,
+    });
+
+    if (isEmergencyDbMode()) {
+      let normalizedReplyToMessageId: string | null = null;
+      if (replyToMessageId) {
+        const target = await pool.query(
+          `SELECT id FROM public.student_communication_messages
+            WHERE id = $1 AND thread_id = $2 AND student_id = $3 AND audience = $4 LIMIT 1`,
+          [replyToMessageId, thread.id, student.id, audience],
+        );
+        if (!target.rows[0]) throw new Error("Reply target is no longer available");
+        normalizedReplyToMessageId = target.rows[0].id;
+      }
+      const readColumn = senderRole === "tutor" ? "read_by_tutor_at" :
+        senderRole === "parent" ? "read_by_parent_at" : "read_by_student_at";
+      const insertedResult = await pool.query(
+        `INSERT INTO public.student_communication_messages
+          (thread_id, student_id, tutor_id, parent_id, audience, sender_role, sender_user_id,
+           reply_to_message_id, message, ${readColumn})
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()) RETURNING *`,
+        [thread.id, student.id, student.tutorId, parentId, audience, senderRole,
+         senderUserId || null, normalizedReplyToMessageId, message],
+      );
+      const inserted = insertedResult.rows[0];
+      await pool.query(
+        `UPDATE public.student_communication_threads SET updated_at = now(), parent_id = $2, tutor_id = $3 WHERE id = $1`,
+        [thread.id, parentId, student.tutorId],
+      );
+      if ((senderRole === "parent" || senderRole === "student") && student?.tutorId) {
+        await pool.query(
+          `INSERT INTO public.notifications (recipient_user_id, actor_user_id, channel, title, message, link, entity_type, entity_id, is_read)
+           VALUES ($1,$2,'informational',$3,$4,$5,'student_communication',$6,false)`,
+          [student.tutorId, senderUserId || null, `Message from ${senderRole === "parent" ? "Parent" : String(student?.name || "Student").trim() || "Student"}`, message, "/operational/tutor/my-pod", inserted.id],
+        );
+      }
+      return inserted;
+    }
+
+    let normalizedReplyToMessageId: string | null = null;
+    if (replyToMessageId) {
+      const { data: replyTarget, error: replyTargetError } = await supabase
+        .from("student_communication_messages")
+        .select("id")
+        .eq("id", replyToMessageId)
+        .eq("thread_id", thread.id)
+        .eq("student_id", student.id)
+        .eq("audience", audience)
+        .maybeSingle();
+
+      if (replyTargetError) throw replyTargetError;
+      if (!replyTarget) {
+        throw new Error("Reply target is no longer available");
+      }
+
+      normalizedReplyToMessageId = replyTarget.id;
+    }
+
+    const timestamp = new Date().toISOString();
+    const payload: Record<string, any> = {
+      thread_id: thread.id,
+      student_id: student.id,
+      tutor_id: student.tutorId,
+      parent_id: parentId,
+      audience,
+      sender_role: senderRole,
+      sender_user_id: senderUserId || null,
+      sender_student_user_id: senderStudentUserId || null,
+      reply_to_message_id: normalizedReplyToMessageId,
+      message,
+    };
+
+    if (senderRole === "tutor") payload.read_by_tutor_at = timestamp;
+    if (senderRole === "parent") payload.read_by_parent_at = timestamp;
+    if (senderRole === "student") payload.read_by_student_at = timestamp;
+
+    const { data: inserted, error: insertError } = await supabase
+      .from("student_communication_messages")
+      .insert(payload)
+      .select("*")
+      .single();
+
+    if (insertError) throw insertError;
+
+    await supabase
+      .from("student_communication_threads")
+      .update({ updated_at: timestamp, parent_id: parentId, tutor_id: student.tutorId })
+      .eq("id", thread.id);
+
+    const tutor = student?.tutorId ? await storage.getUser(student.tutorId) : null;
+    const senderLabel =
+      senderRole === "tutor"
+        ? getDisplayNameForUser(tutor, "Tutor")
+        : senderRole === "parent"
+          ? "Parent"
+          : String(student?.name || "Student").trim() || "Student";
+
+    if ((senderRole === "parent" || senderRole === "student") && student?.tutorId) {
+      await storage.createNotification({
+        recipientUserId: student.tutorId,
+        actorUserId: senderUserId || undefined,
+        channel: "informational",
+        title: `Message from ${senderLabel}`,
+        message,
+        link: "/operational/tutor/my-pod",
+        entityType: "student_communication",
+        entityId: inserted.id,
+      } as any);
+    }
+
+    return inserted;
+  };
+
   const markCommunicationThreadRead = async ({
     studentId,
     audience,
