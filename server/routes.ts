@@ -1218,18 +1218,28 @@ async function resolveSandboxContextForParentStudent(options: {
 }) {
   if (!options.parentId) return false;
 
-  const query = supabase
-    .from("parent_enrollments")
-    .select("id, is_sandbox_account, parent_email, current_step, assigned_tutor_id")
-    .eq("user_id", options.parentId)
-    .order("updated_at", { ascending: false })
-    .limit(1);
-
-  if (options.studentId) {
-    query.eq("assigned_student_id", options.studentId);
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `SELECT id, is_sandbox_account, parent_email, current_step, assigned_tutor_id
+         FROM public.parent_enrollments
+        WHERE user_id::text = $1::text
+          AND ($2::text IS NULL OR assigned_student_id::text = $2::text)
+        ORDER BY updated_at DESC LIMIT 1`,
+      [options.parentId, options.studentId || null],
+    );
+    const enrollment = result.rows[0] || null;
+    if (enrollment && isSandboxLikeEnrollment(enrollment, options.tutorId || enrollment.assigned_tutor_id)) return true;
+  } else {
+    const query = supabase
+      .from("parent_enrollments")
+      .select("id, is_sandbox_account, parent_email, current_step, assigned_tutor_id")
+      .eq("user_id", options.parentId)
+      .order("updated_at", { ascending: false })
+      .limit(1);
+    if (options.studentId) query.eq("assigned_student_id", options.studentId);
+    const { data: enrollment, error } = await query.maybeSingle();
+    if (!error && enrollment && isSandboxLikeEnrollment(enrollment, options.tutorId || enrollment?.assigned_tutor_id)) return true;
   }
-
-  const { data: enrollment, error } = await query.maybeSingle();
   if (!error && enrollment) {
     if (isSandboxLikeEnrollment(enrollment, options.tutorId || enrollment?.assigned_tutor_id)) {
       return true;
@@ -2879,6 +2889,84 @@ async function recordSessionBillingEvent(options: {
   metadata?: Record<string, unknown>;
   effectiveAtIso?: string | null;
 }) {
+  if (isEmergencyDbMode()) {
+    const effectiveAtIso = options.effectiveAtIso || new Date().toISOString();
+    let monthStartIso = getMonthStartIso(effectiveAtIso);
+    if (!monthStartIso) return null;
+    const enrollmentResult = options.enrollmentId
+      ? await pool.query(`SELECT id, is_sandbox_account, parent_email, current_step, assigned_tutor_id, package_key, package_sessions, planned_sessions_per_week FROM public.parent_enrollments WHERE id = $1 LIMIT 1`, [options.enrollmentId])
+      : await pool.query(`SELECT id, is_sandbox_account, parent_email, current_step, assigned_tutor_id, package_key, package_sessions, planned_sessions_per_week FROM public.parent_enrollments WHERE user_id::text = $1::text ORDER BY updated_at DESC LIMIT 1`, [options.parentId]);
+    const enrollment = enrollmentResult.rows[0] || null;
+    const isSandboxEvent = isSandboxPaymentEnrollment(enrollment);
+    if (isSandboxEvent) {
+      const cycles = await pool.query(
+        `SELECT * FROM public.membership_months WHERE parent_id::text = $1::text AND student_id::text = $2::text AND is_sandbox = true ORDER BY month_key DESC, created_at DESC LIMIT 2`,
+        [options.parentId, options.studentId],
+      );
+      const cycle = selectAuthoritativeSandboxCycle(cycles.rows, options.parentId, options.studentId);
+      const requestedKey = String(options.metadata?.monthKey || "").trim();
+      const cycleKey = options.eventType === "renewal_payment" && isSandboxCycleKey(requestedKey)
+        ? requestedKey : String(cycle?.month_key || "");
+      if (!cycleKey) return null;
+      monthStartIso = `${cycleKey}T00:00:00.000Z`;
+    }
+    const monthKey = toMonthKey(monthStartIso);
+    let membershipResult = await pool.query(
+      `SELECT * FROM public.membership_months
+        WHERE parent_id::text = $1::text AND student_id::text = $2::text
+          AND month_key = $3 AND is_sandbox = $4 LIMIT 1`,
+      [options.parentId, options.studentId, monthKey, isSandboxEvent],
+    );
+    let membership = membershipResult.rows[0] || null;
+    if (!membership && enrollment) {
+      const servicePackage = getMonthlyServicePackage(enrollment.package_key || DEFAULT_MONTHLY_PACKAGE_KEY);
+      membershipResult = await pool.query(
+        `INSERT INTO public.membership_months
+          (parent_id, student_id, enrollment_id, month_start, month_key, package_key,
+           planned_sessions_per_week, session_price, specialist_per_session_amount,
+           platform_per_session_amount, specialist_earned_amount, specialist_payable_amount,
+           payout_status, session_quota, sessions_used, sessions_remaining, status, is_sandbox)
+         VALUES ($1,$2,$3,$4::date,$4,$5,$6,$7,$8,$9,0,0,'accruing',$10,0,$10,'active',$11)
+         RETURNING *`,
+        [options.parentId, options.studentId, options.enrollmentId || enrollment.id, monthKey,
+         servicePackage.key, servicePackage.plannedSessionsPerWeek, SESSION_PRICE_ZAR,
+         SPECIALIST_SESSION_SHARE_ZAR, RESPONSE_INTEGRITY_SESSION_SHARE_ZAR,
+         servicePackage.sessionsPerMonth, isSandboxEvent],
+      );
+      membership = membershipResult.rows[0] || null;
+    }
+    if (!membership) return null;
+    const existing = await pool.query(
+      `SELECT id FROM public.session_billing_events WHERE session_id::text = $1::text AND event_type = $2 LIMIT 1`,
+      [options.sessionId, options.eventType],
+    );
+    if (!existing.rows[0]) {
+      await pool.query(
+        `INSERT INTO public.session_billing_events
+          (session_id, parent_id, student_id, enrollment_id, event_type, actor_role, actor_id,
+           billing_impact, credits_delta, reason_codes, reason_note, metadata, is_sandbox, effective_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12::jsonb,$13,$14::timestamptz,now())`,
+        [options.sessionId, options.parentId, options.studentId, options.enrollmentId || enrollment?.id || null,
+         options.eventType, options.actorRole, options.actorId, options.billingImpact, options.creditsDelta,
+         JSON.stringify(options.reasonCodes || []), options.reasonNote || null,
+         JSON.stringify(options.metadata || {}), isSandboxEvent, effectiveAtIso],
+      );
+      if (isSandboxEvent && options.billingImpact !== "none") {
+        const delta = Math.abs(Number(options.creditsDelta || 0));
+        const used = options.billingImpact === "consume"
+          ? Math.min(Number(membership.session_quota || 0), Number(membership.sessions_used || 0) + delta)
+          : Math.max(0, Number(membership.sessions_used || 0) - delta);
+        await pool.query(
+          `UPDATE public.membership_months SET sessions_used = $1, sessions_remaining = GREATEST(0, session_quota - $1), updated_at = now() WHERE id = $2`,
+          [used, membership.id],
+        );
+      }
+    }
+    return await getMonthlySessionQuotaSnapshot({
+      parentId: options.parentId, studentId: options.studentId, referenceIso: monthStartIso,
+      isSandboxContext: isSandboxEvent,
+    });
+  }
   const effectiveAtIso = options.effectiveAtIso || new Date().toISOString();
   let monthStartIso = getMonthStartIso(effectiveAtIso);
   if (!monthStartIso) return null;
@@ -3559,6 +3647,28 @@ async function resolveEnrollmentIdForSession(session: any) {
   const tutorId = String(session?.tutor_id || "").trim();
   const studentId = String(session?.student_id || "").trim();
   if (!parentId) return null;
+
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `SELECT id FROM public.parent_enrollments
+        WHERE user_id::text = $1::text
+          AND ($2::text IS NULL OR assigned_tutor_id::text = $2::text)
+          AND ($3::text IS NULL OR assigned_student_id::text = $3::text)
+        ORDER BY updated_at DESC LIMIT 1`,
+      [parentId, tutorId || null, studentId || null],
+    );
+    if (result.rows[0]?.id) return result.rows[0].id;
+    if (studentId) {
+      const fallback = await pool.query(
+        `SELECT id FROM public.parent_enrollments
+          WHERE user_id::text = $1::text AND ($2::text IS NULL OR assigned_tutor_id::text = $2::text)
+          ORDER BY updated_at DESC LIMIT 1`,
+        [parentId, tutorId || null],
+      );
+      return fallback.rows[0]?.id || null;
+    }
+    return null;
+  }
 
   let enrollmentQuery = supabase
     .from("parent_enrollments")
