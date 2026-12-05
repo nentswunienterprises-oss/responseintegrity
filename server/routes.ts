@@ -33682,11 +33682,16 @@ undefined  const getStudentDashboardStats = async (studentId: string) => {
       let studentRecord = await resolveCanonicalStudentForEnrollment(enrollment);
 
       if (!studentRecord && enrollment?.proposal_id) {
-        const { data: proposalStudent } = await supabase
-          .from("onboarding_proposals")
-          .select("student_id")
-          .eq("id", enrollment.proposal_id)
-          .maybeSingle();
+        const proposalStudent = isEmergencyDbMode()
+          ? (await pool.query(
+              `SELECT student_id FROM public.onboarding_proposals WHERE id = $1 LIMIT 1`,
+              [enrollment.proposal_id],
+            )).rows[0] || null
+          : (await supabase
+              .from("onboarding_proposals")
+              .select("student_id")
+              .eq("id", enrollment.proposal_id)
+              .maybeSingle()).data;
 
         if (proposalStudent?.student_id) {
           const proposalLinkedStudent = await storage.getStudent(String(proposalStudent.student_id));
