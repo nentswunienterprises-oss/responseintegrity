@@ -256,6 +256,53 @@ export async function createEmergencyTutorAccount(
   }
 }
 
+export async function createEmergencyParentAccount(
+  pool: Pool,
+  input: { email: string; password: string; firstName: string; lastName: string; trackingSource?: string | null; trackingCampaign?: string | null },
+) {
+  const client = await pool.connect();
+  const userId = randomUUID();
+  const fullName = `${input.firstName} ${input.lastName}`.trim();
+  try {
+    await client.query("BEGIN");
+    const duplicate = await client.query(
+      `SELECT 1 FROM auth.users WHERE lower(email) = $1
+       UNION ALL SELECT 1 FROM public.users WHERE lower(email) = $1 LIMIT 1`,
+      [input.email],
+    );
+    if (duplicate.rows.length) {
+      const error = new Error("An account with this email already exists.");
+      (error as Error & { code?: string }).code = "DUPLICATE_EMAIL";
+      throw error;
+    }
+    const passwordHash = await bcrypt.hash(input.password, EMERGENCY_BCRYPT_WORK_FACTOR);
+    const userResult = await client.query(
+      `INSERT INTO public.users (id, email, role, first_name, last_name, name, tracking_source, tracking_campaign)
+       VALUES ($1, $2, 'parent', $3, $4, $5, $6, $7)
+       RETURNING id, email, role, first_name, last_name, name`,
+      [userId, input.email, input.firstName, input.lastName, fullName, input.trackingSource || "organic", input.trackingCampaign || null],
+    );
+    await client.query(
+      `INSERT INTO private.emergency_auth_credentials (user_id, password_hash) VALUES ($1, $2)`,
+      [userId, passwordHash],
+    );
+    await client.query(
+      `INSERT INTO auth.users (id, aud, role, email, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+       VALUES ($1::uuid, 'authenticated', 'authenticated', $2, NULL,
+         jsonb_build_object('provider', 'emergency-db-session', 'providers', jsonb_build_array('emergency-db-session')),
+         jsonb_build_object('role', 'parent', 'name', $3), now(), now())`,
+      [userId, input.email, fullName],
+    );
+    await client.query("COMMIT");
+    return userResult.rows[0];
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function verifyEmergencyCredential(passwordHash: string, password: string) {
   return bcrypt.compare(password, passwordHash);
 }
