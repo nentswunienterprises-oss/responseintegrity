@@ -287,7 +287,9 @@ export async function setupAuth(app: Express) {
       }
 
       const proofTutorDbAuth = role === "tutor" && isProofDbAuthMode();
-      const directTutorDbAuth = shouldUseEmergencyDbAuthForRole(role, isEmergencyDbMode()) || proofTutorDbAuth;
+      const directTutorDbAuth =
+        (role === "tutor" && shouldUseEmergencyDbAuthForRole(role, isEmergencyDbMode())) ||
+        proofTutorDbAuth;
 
       if (directTutorDbAuth) {
         if (password.length < 6) {
