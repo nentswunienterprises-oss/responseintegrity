@@ -33968,7 +33968,7 @@ undefined  const getStudentDashboardStats = async (studentId: string) => {
         const createdAt = (req as any).dbUser?.createdAt || null;
         const broadcasts = await pool.query(
           `SELECT * FROM public.broadcasts
-            WHERE visibility IN ('all', 'parents', 'parent')
+            WHERE visibility = 'all'
               AND ($1::timestamptz IS NULL OR created_at >= $1::timestamptz)
             ORDER BY created_at DESC`,
           [createdAt],
