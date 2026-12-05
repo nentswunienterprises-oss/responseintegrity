@@ -3995,6 +3995,75 @@ async function applyRenewalTransactionToMembershipMonth(transaction: any) {
     return null;
   }
 
+  if (isEmergencyDbMode()) {
+    const enrollmentId = String(transaction?.enrollment_id || "").trim();
+    const enrollmentResult = enrollmentId
+      ? await pool.query(
+          `SELECT id, user_id, assigned_tutor_id, student_full_name, student_grade, parent_email,
+                  is_sandbox_account, current_step, package_key, package_sessions, planned_sessions_per_week,
+                  assigned_student_id, next_package_key
+             FROM public.parent_enrollments WHERE id = $1 LIMIT 1`,
+          [enrollmentId],
+        )
+      : await pool.query(
+          `SELECT id, user_id, assigned_tutor_id, student_full_name, student_grade, parent_email,
+                  is_sandbox_account, current_step, package_key, package_sessions, planned_sessions_per_week,
+                  assigned_student_id, next_package_key
+             FROM public.parent_enrollments WHERE user_id::text = $1::text
+             ORDER BY updated_at DESC LIMIT 1`,
+          [parentId],
+        );
+    const enrollment = enrollmentResult.rows[0] || null;
+    if (!studentId && enrollment) {
+      const student = await resolveCanonicalStudentForEnrollment(enrollment);
+      studentId = String(student?.id || enrollment.assigned_student_id || "").trim();
+    }
+    if (!studentId) return null;
+    const isSandboxTransaction = isSandboxPaymentEnrollment(enrollment);
+    const existingResult = await pool.query(
+      `SELECT * FROM public.membership_months
+        WHERE parent_id::text = $1::text AND student_id::text = $2::text
+          AND month_key = $3 AND is_sandbox = $4 LIMIT 1`,
+      [parentId, studentId, monthKey, isSandboxTransaction],
+    );
+    let month = existingResult.rows[0] || null;
+    if (!month) {
+      month = await upsertMembershipMonth({
+        parentId, studentId, enrollmentId: enrollmentId || enrollment?.id || null,
+        monthStartIso: `${monthKey}T00:00:00.000Z`,
+        isSandbox: isSandboxTransaction, packageKey: servicePackage.key,
+      });
+    }
+    if (!month) return null;
+    const renewalSessionId = `renewal-${monthKey}-${parentId}-${studentId}`;
+    const eventExists = await pool.query(
+      `SELECT id FROM public.session_billing_events WHERE session_id::text = $1::text AND event_type = 'renewal_payment' LIMIT 1`,
+      [renewalSessionId],
+    );
+    if (!eventExists.rows[0]) {
+      await pool.query(
+        `INSERT INTO public.session_billing_events
+          (session_id, parent_id, student_id, enrollment_id, event_type, actor_role, actor_id,
+           billing_impact, credits_delta, reason_codes, reason_note, metadata, is_sandbox, effective_at, created_at)
+         VALUES ($1,$2,$3,$4,'renewal_payment','system','system','restore',$5,$6::jsonb,$7,$8::jsonb,$9,$10::timestamptz,now())`,
+        [renewalSessionId, parentId, studentId, enrollmentId || enrollment?.id || null,
+         servicePackage.sessionsPerMonth, JSON.stringify(["renewal"]), "Monthly renewal payment applied",
+         JSON.stringify({ monthKey, renewal: true, packageKey: servicePackage.key, transactionId: String(transaction?.id || "") }),
+         isSandboxTransaction, String(transaction?.paid_at || new Date().toISOString())],
+      );
+    }
+    const reset = await pool.query(
+      `UPDATE public.membership_months
+          SET sessions_used = 0, sessions_remaining = $1, session_quota = $1,
+              package_key = $2, planned_sessions_per_week = $3,
+              specialist_earned_amount = 0, specialist_payable_amount = 0,
+              payout_status = 'accruing', status = 'active', updated_at = now()
+        WHERE id = $4 RETURNING *`,
+      [servicePackage.sessionsPerMonth, servicePackage.key, servicePackage.plannedSessionsPerWeek, month.id],
+    );
+    return reset.rows[0] || month;
+  }
+
   const enrollmentId = String(transaction?.enrollment_id || "").trim();
   if (enrollmentId) {
     try {
