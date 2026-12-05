@@ -2461,6 +2461,58 @@ async function upsertMembershipMonth(options: {
   const monthKey = toMonthKey(normalizedMonthStartIso);
   const nowIso = new Date().toISOString();
 
+  if (isEmergencyDbMode()) {
+    const isSandbox = !!options.isSandbox;
+    const existingResult = await pool.query(
+      `SELECT * FROM public.membership_months
+        WHERE parent_id::text = $1::text AND student_id::text = $2::text
+          AND month_key = $3 AND is_sandbox = $4 LIMIT 1`,
+      [options.parentId, options.studentId, monthKey, isSandbox],
+    );
+    const existing = existingResult.rows[0];
+    if (existing) {
+      if (!existing.enrollment_id && options.enrollmentId) {
+        const linked = await pool.query(
+          `UPDATE public.membership_months SET enrollment_id = $2, updated_at = now()
+            WHERE id = $1 AND enrollment_id IS NULL RETURNING *`,
+          [existing.id, options.enrollmentId],
+        );
+        return linked.rows[0] || existing;
+      }
+      return existing;
+    }
+    let enrollment: any = null;
+    if (options.enrollmentId) {
+      enrollment = (await pool.query(
+        `SELECT package_key FROM public.parent_enrollments WHERE id = $1 LIMIT 1`,
+        [options.enrollmentId],
+      )).rows[0] || null;
+    } else {
+      enrollment = (await pool.query(
+        `SELECT id, package_key FROM public.parent_enrollments
+          WHERE user_id::text = $1::text AND assigned_student_id::text = $2::text
+          ORDER BY updated_at DESC LIMIT 1`,
+        [options.parentId, options.studentId],
+      )).rows[0] || null;
+    }
+    const servicePackage = getMonthlyServicePackage(options.packageKey || enrollment?.package_key || DEFAULT_MONTHLY_PACKAGE_KEY);
+    const inserted = await pool.query(
+      `INSERT INTO public.membership_months
+        (parent_id, student_id, enrollment_id, month_start, month_key, package_key,
+         planned_sessions_per_week, session_price, specialist_per_session_amount,
+         platform_per_session_amount, specialist_earned_amount, specialist_payable_amount,
+         payout_status, session_quota, sessions_used, sessions_remaining, status, is_sandbox,
+         created_at, updated_at)
+       VALUES ($1,$2,$3,$4::date,$4,$5,$6,$7,$8,$9,0,0,'accruing',$10,0,$10,'active',$11,now(),now())
+       RETURNING *`,
+      [options.parentId, options.studentId, options.enrollmentId || enrollment?.id || null, monthKey,
+       servicePackage.key, servicePackage.plannedSessionsPerWeek, SESSION_PRICE_ZAR,
+       SPECIALIST_SESSION_SHARE_ZAR, RESPONSE_INTEGRITY_SESSION_SHARE_ZAR,
+       servicePackage.sessionsPerMonth, isSandbox],
+    );
+    return inserted.rows[0] || null;
+  }
+
   const { data: existing } = await supabase
     .from("membership_months")
     .select("*")
