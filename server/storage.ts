@@ -638,7 +638,7 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getFirstProductionLeadByUser(userId: string): Promise<any | null> {
-    if (process.env.VERCEL_ENV === "preview") {
+    if (process.env.VERCEL_ENV === "preview" || isEmergencyDbMode()) {
       const result = await pool.query(
         `SELECT id, user_id, affiliate_id, production_link_code, tracking_source, tracking_campaign, created_at
            FROM public.leads
@@ -1758,6 +1758,20 @@ export class SupabaseStorage implements IStorage {
       last_used_at: new Date(),
     };
 
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `INSERT INTO public.push_subscriptions
+          (user_id, endpoint, p256dh_key, auth_key, expiration_time, user_agent, updated_at, last_used_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id,
+          p256dh_key = EXCLUDED.p256dh_key, auth_key = EXCLUDED.auth_key,
+          expiration_time = EXCLUDED.expiration_time, user_agent = EXCLUDED.user_agent,
+          updated_at = now(), last_used_at = now()
+         RETURNING *`,
+        [payload.user_id, payload.endpoint, payload.p256dh_key, payload.auth_key, payload.expiration_time, payload.user_agent, payload.updated_at, payload.last_used_at],
+      );
+      return transformSnakeToCamel(result.rows[0]) as PushSubscriptionRecord;
+    }
     const { data, error } = await supabase
       .from("push_subscriptions")
       .upsert(payload, { onConflict: "endpoint" })
@@ -1772,6 +1786,10 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getPushSubscriptionsByUser(userId: string): Promise<PushSubscriptionRecord[]> {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(`SELECT * FROM public.push_subscriptions WHERE user_id = $1`, [userId]);
+      return result.rows.map(transformSnakeToCamel) as PushSubscriptionRecord[];
+    }
     const { data, error } = await supabase
       .from("push_subscriptions")
       .select("*")
@@ -1785,6 +1803,10 @@ export class SupabaseStorage implements IStorage {
   }
 
   async deletePushSubscriptionByEndpoint(endpoint: string): Promise<void> {
+    if (isEmergencyDbMode()) {
+      await pool.query(`DELETE FROM public.push_subscriptions WHERE endpoint = $1`, [endpoint]);
+      return;
+    }
     const { error } = await supabase
       .from("push_subscriptions")
       .delete()
