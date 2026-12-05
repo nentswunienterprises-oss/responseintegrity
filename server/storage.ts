@@ -1669,6 +1669,22 @@ export class SupabaseStorage implements IStorage {
       is_read: false,
     };
 
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `INSERT INTO public.notifications
+          (recipient_user_id, actor_user_id, channel, title, message, link, entity_type, entity_id, is_read)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,false) RETURNING *`,
+        [dbNotification.recipient_user_id, dbNotification.actor_user_id, dbNotification.channel,
+         dbNotification.title, dbNotification.message, dbNotification.link, dbNotification.entity_type, dbNotification.entity_id],
+      );
+      const data = result.rows[0];
+      return {
+        id: data.id, recipientUserId: data.recipient_user_id, actorUserId: data.actor_user_id,
+        channel: data.channel || "informational", title: data.title, message: data.message,
+        link: data.link, entityType: data.entity_type, entityId: data.entity_id,
+        isRead: data.is_read, readAt: data.read_at, createdAt: data.created_at,
+      };
+    }
     const { data, error } = await supabase.from("notifications").insert(dbNotification).select().single();
     if (error) {
       throw new Error(`Failed to create notification: ${error.message}`);
@@ -1694,6 +1710,21 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getNotifications(userId: string, userCreatedAt?: string): Promise<Notification[]> {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT * FROM public.notifications WHERE recipient_user_id = $1
+          AND ($2::timestamptz IS NULL OR created_at >= $2::timestamptz)
+          ORDER BY created_at DESC`,
+        [userId, userCreatedAt || null],
+      );
+      return result.rows.map((notification: any) => ({
+        id: notification.id, recipientUserId: notification.recipient_user_id,
+        actorUserId: notification.actor_user_id, channel: notification.channel || "informational",
+        title: notification.title, message: notification.message, link: notification.link,
+        entityType: notification.entity_type, entityId: notification.entity_id,
+        isRead: notification.is_read, readAt: notification.read_at, createdAt: notification.created_at,
+      }));
+    }
     let query = supabase
       .from("notifications")
       .select("*")
@@ -1724,6 +1755,14 @@ export class SupabaseStorage implements IStorage {
   }
 
   async markNotificationAsRead(userId: string, notificationId: string): Promise<void> {
+    if (isEmergencyDbMode()) {
+      await pool.query(
+        `UPDATE public.notifications SET is_read = true, read_at = now()
+          WHERE id = $1 AND recipient_user_id = $2`,
+        [notificationId, userId],
+      );
+      return;
+    }
     await supabase
       .from("notifications")
       .update({ is_read: true, read_at: new Date() })
@@ -1732,6 +1771,15 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getUnreadNotificationCount(userId: string, userCreatedAt?: string): Promise<number> {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT count(*)::int AS count FROM public.notifications
+          WHERE recipient_user_id = $1 AND is_read = false
+            AND ($2::timestamptz IS NULL OR created_at >= $2::timestamptz)`,
+        [userId, userCreatedAt || null],
+      );
+      return Number(result.rows[0]?.count || 0);
+    }
     let query = supabase
       .from("notifications")
       .select("id")
