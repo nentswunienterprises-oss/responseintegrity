@@ -28677,7 +28677,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
 
-      if (process.env.VERCEL_ENV === "preview") {
+      if (process.env.VERCEL_ENV === "preview" || isEmergencyDbMode()) {
         const existingEnrollmentResult = await pool.query(
           `SELECT id
              FROM public.parent_enrollments
@@ -28719,7 +28719,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Lead creation is now handled after signup, not enrollment.
 
-      if (process.env.VERCEL_ENV === "preview") {
+      if (process.env.VERCEL_ENV === "preview" || isEmergencyDbMode()) {
           // Preview uses the authoritative PostgreSQL path because Proof has no service-role key.
         const topicSignalScores = Object.fromEntries(
           Object.entries(topicResponseRecommendations).map(([topic, value]) => [topic, (value as any).scores])
@@ -31004,6 +31004,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const parentId = (req as any).dbUser.id;
       console.log("🎓 Generate student code request from parent:", parentId);
 
+      if (isEmergencyDbMode()) {
+        const enrollmentResult = await pool.query(
+          `SELECT proposal_id FROM public.parent_enrollments
+            WHERE user_id = $1 AND proposal_id IS NOT NULL
+            ORDER BY updated_at DESC LIMIT 1`,
+          [parentId],
+        );
+        const proposalId = enrollmentResult.rows[0]?.proposal_id;
+        if (!proposalId) return res.status(404).json({ message: "No proposal found" });
+        const proposalResult = await pool.query(
+          `SELECT id, accepted_at, parent_code FROM public.onboarding_proposals WHERE id = $1 LIMIT 1`,
+          [proposalId],
+        );
+        const proposal = proposalResult.rows[0];
+        if (!proposal?.accepted_at) return res.status(400).json({ message: "Proposal not yet accepted" });
+        if (proposal.parent_code) return res.json({ parentCode: proposal.parent_code });
+        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+          const parentCode = Array.from({ length: 8 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+          const updateResult = await pool.query(
+            `UPDATE public.onboarding_proposals
+                SET parent_code = $2, updated_at = now()
+              WHERE id = $1
+                AND NOT EXISTS (SELECT 1 FROM public.onboarding_proposals WHERE parent_code = $2)
+            RETURNING parent_code`,
+            [proposal.id, parentCode],
+          );
+          if (updateResult.rows[0]) return res.json({ parentCode: updateResult.rows[0].parent_code });
+        }
+        return res.status(500).json({ message: "Failed to generate student code" });
+      }
+
       // Get the latest enrollment that has a linked proposal.
       const { data: enrollment, error: enrollmentError } = await supabase
         .from("parent_enrollments")
@@ -31101,6 +31133,51 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const parentId = (req as any).dbUser.id;
       const { reason } = req.body; // Optional decline reason
+
+      if (isEmergencyDbMode()) {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const enrollmentResult = await client.query(
+            `SELECT id, status, proposal_id FROM public.parent_enrollments
+              WHERE user_id = $1 AND status = 'proposal_sent' AND proposal_id IS NOT NULL
+              ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`,
+            [parentId],
+          );
+          const enrollment = enrollmentResult.rows[0];
+          if (!enrollment?.proposal_id) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ message: "No pending proposal found" });
+          }
+          const proposalResult = await client.query(
+            `SELECT tutor_id FROM public.onboarding_proposals WHERE id = $1 LIMIT 1`,
+            [enrollment.proposal_id],
+          );
+          await client.query(
+            `UPDATE public.parent_enrollments SET status = 'assigned', updated_at = now() WHERE id = $1`,
+            [enrollment.id],
+          );
+          await client.query(
+            `UPDATE public.onboarding_proposals
+                SET declined_at = now(), decline_reason = $2, updated_at = now()
+              WHERE id = $1`,
+            [enrollment.proposal_id, reason || null],
+          );
+          await client.query("COMMIT");
+          await safeSendPush(proposalResult.rows[0]?.tutor_id, {
+            title: "Proposal declined",
+            body: "A parent declined your onboarding proposal. Open Response Integrity to revise the next step.",
+            url: "/operational/tutor/pod",
+            tag: `tutor-proposal-declined-${enrollment.proposal_id}`,
+          }, "tutor proposal declined");
+          return res.json({ message: "Proposal declined. Your tutor will be notified.", status: "assigned" });
+        } catch (error) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          throw error;
+        } finally {
+          client.release();
+        }
+      }
 
       // Get latest pending proposal enrollment for this parent.
       const { data: enrollment, error: enrollmentError } = await supabase
@@ -31311,11 +31388,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!scheduledKey && requestedPackageKey === current.key) {
         return res.status(409).json({ message: "That package is already active." });
       }
-      const { error: updateError } = await supabase
-        .from("parent_enrollments")
-        .update({ next_package_key: requestedPackageKey === current.key ? null : requestedPackageKey, updated_at: new Date().toISOString() })
-        .eq("id", enrollment.id);
-      if (updateError) throw updateError;
+      if (isEmergencyDbMode()) {
+        await pool.query(
+          `UPDATE public.parent_enrollments SET next_package_key = $2, updated_at = now() WHERE id = $1`,
+          [enrollment.id, requestedPackageKey === current.key ? null : requestedPackageKey],
+        );
+      } else {
+        const { error: updateError } = await supabase
+          .from("parent_enrollments")
+          .update({ next_package_key: requestedPackageKey === current.key ? null : requestedPackageKey, updated_at: new Date().toISOString() })
+          .eq("id", enrollment.id);
+        if (updateError) throw updateError;
+      }
       return res.json({
         message: requestedPackageKey === current.key ? "Your current package will continue." : "Package change saved for the next package cycle.",
         current: { key: current.key, sessions: current.sessionsPerMonth },
@@ -33983,6 +34067,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const { feedback } = req.body;
 
+      if (isEmergencyDbMode()) {
+        const existing = await pool.query(
+          `SELECT id, parent_id, report_type FROM public.parent_reports WHERE id = $1 LIMIT 1`,
+          [id],
+        );
+        const row = existing.rows[0];
+        if (!row || String(row.parent_id) !== String((req as any).dbUser.id)) {
+          return res.status(404).json({ message: "Report not found" });
+        }
+        if (row.report_type !== "monthly") {
+          return res.status(400).json({ message: "Feedback is only available for monthly reports" });
+        }
+        const updated = await pool.query(
+          `UPDATE public.parent_reports SET parent_feedback = $2, parent_feedback_at = now()
+            WHERE id = $1 RETURNING *`,
+          [id, feedback],
+        );
+        return res.json(updated.rows[0]);
+      }
+
       const { data: existingReport, error: existingReportError } = await supabase
         .from("parent_reports")
         .select("id, parent_id, report_type")
@@ -34019,6 +34123,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/parent/broadcasts", isAuthenticated, requireRole(["parent"]), async (req: Request, res: Response) => {
     try {
       const userCreatedAt = (req as any).dbUser?.createdAt;
+      if (isEmergencyDbMode()) {
+        const createdAt = (req as any).dbUser?.createdAt || null;
+        const broadcasts = await pool.query(
+          `SELECT * FROM public.broadcasts
+            WHERE visibility IN ('all', 'parents', 'parent')
+              AND ($1::timestamptz IS NULL OR created_at >= $1::timestamptz)
+            ORDER BY created_at DESC`,
+          [createdAt],
+        );
+        return res.json(broadcasts.rows || []);
+      }
+
       let query = supabase
         .from("broadcasts")
         .select("*")
