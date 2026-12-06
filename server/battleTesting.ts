@@ -1484,7 +1484,6 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
     } catch (error) {
       await emergencyClient.query("ROLLBACK").catch(() => undefined);
       emergencyClient.release();
-      emergencyClient = null;
       throw error;
     }
   } else {
@@ -1557,14 +1556,12 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
     if (emergencyClient) {
       await emergencyClient.query("COMMIT");
       emergencyClient.release();
-      emergencyClient = null;
     }
   } catch (repLogFailure) {
     if (isEmergencyDbMode()) {
       if (emergencyClient) {
         await emergencyClient.query("ROLLBACK").catch(() => undefined);
         emergencyClient.release();
-        emergencyClient = null;
       }
     } else {
       await supabase.from("battle_test_runs").delete().eq("id", runRow.id);
