@@ -691,7 +691,20 @@ export class SupabaseStorage implements IStorage {
       start_date: pod.startDate,
       end_date: pod.endDate,
     };
-    const { data, error } = await supabase.from("pods").insert(dbPod).select().single();
+    let data: any;
+    let error: any;
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `INSERT INTO public.pods (pod_name, pod_type, phase, td_id, status, start_date, end_date)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [dbPod.pod_name, dbPod.pod_type, dbPod.phase, dbPod.td_id, dbPod.status, dbPod.start_date, dbPod.end_date],
+      );
+      data = result.rows[0] || null;
+    } else {
+      const result = await supabase.from("pods").insert(dbPod).select().single();
+      data = result.data;
+      error = result.error;
+    }
     if (error) {
       console.error("❌ Supabase error creating pod:", error);
       throw new Error(`Failed to create pod: ${error.message}`);
@@ -859,6 +872,13 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getPods(): Promise<Pod[]> {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT id, pod_name, pod_type, vehicle, phase, td_id, status, start_date, end_date, deleted_at, created_at
+           FROM public.pods WHERE deleted_at IS NULL ORDER BY created_at ASC`,
+      );
+      return result.rows.map((pod: any) => transformSnakeToCamel(pod) as Pod);
+    }
     const { data } = await supabase.from("pods").select("*").is("deleted_at", null);
     if (!data) return [];
     // Transform snake_case to camelCase
@@ -878,6 +898,13 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getDeletedPods(): Promise<Pod[]> {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT id, pod_name, pod_type, vehicle, phase, td_id, status, start_date, end_date, deleted_at, created_at
+           FROM public.pods WHERE deleted_at IS NOT NULL ORDER BY created_at DESC`,
+      );
+      return result.rows.map((pod: any) => transformSnakeToCamel(pod) as Pod);
+    }
     const { data } = await supabase.from("pods").select("*").not("deleted_at", "is", null);
     if (!data) return [];
     // Transform snake_case to camelCase
@@ -898,6 +925,13 @@ export class SupabaseStorage implements IStorage {
 
   async deletePod(podId: string): Promise<void> {
     // Soft delete: set deleted_at timestamp and clear td_id
+    if (isEmergencyDbMode()) {
+      await pool.query(
+        `UPDATE public.pods SET deleted_at = NOW(), td_id = NULL WHERE id = $1`,
+        [podId],
+      );
+      return;
+    }
     const { error } = await supabase
       .from("pods")
       .update({ deleted_at: new Date().toISOString(), td_id: null })
@@ -908,6 +942,14 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getPodByTD(tdId: string): Promise<Pod | undefined> {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT id, pod_name, pod_type, vehicle, phase, td_id, status, start_date, end_date, deleted_at, created_at
+           FROM public.pods WHERE td_id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [tdId],
+      );
+      return result.rows[0] ? transformSnakeToCamel(result.rows[0]) as Pod : undefined;
+    }
     const { data } = await supabase
       .from("pods")
       .select("*")
@@ -933,6 +975,14 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getPodsByTD(tdId: string): Promise<Pod[]> {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT id, pod_name, pod_type, vehicle, phase, td_id, status, start_date, end_date, deleted_at, created_at
+           FROM public.pods WHERE td_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC`,
+        [tdId],
+      );
+      return result.rows.map((pod: any) => transformSnakeToCamel(pod) as Pod);
+    }
     const { data } = await supabase
       .from("pods")
       .select("*")
@@ -957,6 +1007,10 @@ export class SupabaseStorage implements IStorage {
   }
 
   async updatePodTD(podId: string, tdId: string): Promise<void> {
+    if (isEmergencyDbMode()) {
+      await pool.query(`UPDATE public.pods SET td_id = $2 WHERE id = $1`, [podId, tdId]);
+      return;
+    }
     await supabase.from("pods").update({ td_id: tdId }).eq("id", podId);
   }
 
@@ -979,7 +1033,7 @@ export class SupabaseStorage implements IStorage {
       operational_mode: assignment.operationalMode || "training",
     };
     let data: any = null;
-    if (!isTheHubDatabaseRuntime()) {
+    if (!isTheHubDatabaseRuntime() && !isEmergencyDbMode()) {
       const result = await supabase
         .from("tutor_assignments")
         .insert(dbAssignment)
@@ -1019,7 +1073,7 @@ export class SupabaseStorage implements IStorage {
   async getTutorAssignment(tutorId: string): Promise<(TutorAssignment & { pod: Pod }) | undefined> {
     console.log("🔍 Looking for tutor assignment for tutorId:", tutorId);
     let assignment: any = null;
-    if (!isTheHubDatabaseRuntime()) {
+    if (!isTheHubDatabaseRuntime() && !isEmergencyDbMode()) {
       const { data, error } = await supabase
         .from("tutor_assignments")
         .select("*")
@@ -1057,7 +1111,7 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getTutorAssignmentsByPod(podId: string): Promise<TutorAssignment[]> {
-    if (!isTheHubDatabaseRuntime()) {
+    if (!isTheHubDatabaseRuntime() && !isEmergencyDbMode()) {
       const { data } = await supabase
         .from("tutor_assignments")
         .select("*")
@@ -1075,7 +1129,7 @@ export class SupabaseStorage implements IStorage {
   }
 
   async updateCertificationStatus(id: string, status: string): Promise<void> {
-    if (!isTheHubDatabaseRuntime()) {
+    if (!isTheHubDatabaseRuntime() && !isEmergencyDbMode()) {
       await supabase.from("tutor_assignments").update({ certification_status: status }).eq("id", id);
       return;
     }
@@ -1086,7 +1140,7 @@ export class SupabaseStorage implements IStorage {
   }
 
   async updateTutorOperationalMode(id: string, operationalMode: TutorTrainingMode): Promise<void> {
-    if (!isTheHubDatabaseRuntime()) {
+    if (!isTheHubDatabaseRuntime() && !isEmergencyDbMode()) {
       await supabase.from("tutor_assignments").update({ operational_mode: operationalMode }).eq("id", id);
       return;
     }
@@ -1097,7 +1151,7 @@ export class SupabaseStorage implements IStorage {
   }
 
   async deleteTutorAssignment(id: string): Promise<void> {
-    if (!isTheHubDatabaseRuntime()) {
+    if (!isTheHubDatabaseRuntime() && !isEmergencyDbMode()) {
       const { error } = await supabase.from("tutor_assignments").delete().eq("id", id);
       if (error) throw new Error(`Failed to delete tutor assignment ${id}: ${error.message}`);
       return;
@@ -1313,6 +1367,14 @@ export class SupabaseStorage implements IStorage {
     }
 
     const tutorIds = assignments.map((a: any) => a.tutor_id);
+
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT * FROM public.tutoring_sessions WHERE tutor_id::text = ANY($1::text[]) ORDER BY date DESC`,
+        [tutorIds],
+      );
+      return result.rows.map((session: any) => transformSnakeToCamel(session) as Session);
+    }
     
     // Get all sessions for these tutors
     const { data } = await supabase
@@ -1548,11 +1610,25 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getVerificationDocByTutor(tutorId: string): Promise<VerificationDoc | undefined> {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT * FROM public.verification_docs WHERE tutor_id = $1 LIMIT 1`,
+        [tutorId],
+      );
+      return result.rows[0] ?? undefined;
+    }
     const { data } = await supabase.from("verification_docs").select("*").eq("tutor_id", tutorId).maybeSingle();
     return data ?? undefined;
   }
 
   async updateVerificationStatus(tutorId: string, status: string): Promise<void> {
+    if (isEmergencyDbMode()) {
+      await pool.query(
+        `UPDATE public.verification_docs SET status = $2, updated_at = NOW() WHERE tutor_id = $1`,
+        [tutorId, status],
+      );
+      return;
+    }
     await supabase.from("verification_docs").update({ status, updated_at: new Date() }).eq("tutor_id", tutorId);
   }
 
@@ -1565,7 +1641,20 @@ export class SupabaseStorage implements IStorage {
       visibility: broadcast.visibility,
     };
     console.log("📝 Inserting broadcast:", JSON.stringify(dbBroadcast, null, 2));
-    const { data, error } = await supabase.from("broadcasts").insert(dbBroadcast).select().single();
+    let data: any;
+    let error: any;
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `INSERT INTO public.broadcasts (subject, message, sender_role, visibility)
+         VALUES ($1, $2, $3, $4) RETURNING *`,
+        [dbBroadcast.subject, dbBroadcast.message, dbBroadcast.sender_role, dbBroadcast.visibility],
+      );
+      data = result.rows[0] || null;
+    } else {
+      const result = await supabase.from("broadcasts").insert(dbBroadcast).select().single();
+      data = result.data;
+      error = result.error;
+    }
     if (error) {
       console.error("❌ Supabase insert error:", error);
       throw new Error(`Failed to create broadcast: ${error.message}`);
@@ -1618,6 +1707,12 @@ export class SupabaseStorage implements IStorage {
   }
 
   async getCooBrainLibraryItems(): Promise<CooBrainLibraryItem[]> {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT * FROM public.coo_brain_library_items ORDER BY created_at DESC`,
+      );
+      return result.rows.map((item: any) => transformSnakeToCamel(item) as CooBrainLibraryItem);
+    }
     const { data, error } = await supabase
       .from("coo_brain_library_items")
       .select("*")
@@ -1641,11 +1736,20 @@ export class SupabaseStorage implements IStorage {
       created_by: item.createdBy,
     };
 
-    const { data, error } = await supabase
-      .from("coo_brain_library_items")
-      .insert(payload)
-      .select()
-      .single();
+    let data: any;
+    let error: any;
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `INSERT INTO public.coo_brain_library_items (name, kind, content, pdf_url, pdf_file_name, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+        [payload.name, payload.kind, payload.content, payload.pdf_url, payload.pdf_file_name, payload.created_by],
+      );
+      data = result.rows[0] || null;
+    } else {
+      const result = await supabase.from("coo_brain_library_items").insert(payload).select().single();
+      data = result.data;
+      error = result.error;
+    }
 
     if (error || !data) {
       console.error("Error creating COO brain library item:", error);
@@ -2703,6 +2807,13 @@ export class SupabaseStorage implements IStorage {
   async checkRoleAuthorization(email: string, role: "tutor" | "td" | "coo" | "od"): Promise<boolean> {
     if (role === "tutor") return true;
     if (role === "od") return isAllowedOdEmail(email);
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT role FROM public.users WHERE lower(email) = lower($1) LIMIT 1`,
+        [email],
+      );
+      return result.rows[0]?.role === role;
+    }
     const { data } = await supabase.from("role_permissions").select("*").eq("email", email).maybeSingle();
     return data ? data.role === role : false;
   }
@@ -2711,13 +2822,28 @@ export class SupabaseStorage implements IStorage {
     if (permission.role === "od" && !isAllowedOdEmail(permission.email)) {
       throw new Error("Only approved OD emails can be granted the OD role");
     }
-    await supabase.from("role_permissions").upsert({
-      ...permission,
-      email: normalizeEmail(permission.email),
-    });
+    const email = normalizeEmail(permission.email);
+    if (isEmergencyDbMode()) {
+      const tableResult = await pool.query(`SELECT to_regclass('public.role_permissions') AS relation`);
+      if (tableResult.rows[0]?.relation) {
+        await pool.query(
+          `INSERT INTO public.role_permissions (email, role)
+           VALUES ($1, $2) ON CONFLICT (email) DO UPDATE SET role = EXCLUDED.role`,
+          [email, permission.role],
+        );
+      }
+      return;
+    }
+    await supabase.from("role_permissions").upsert({ ...permission, email });
   }
 
   async getRolePermissions(): Promise<RolePermission[]> {
+    if (isEmergencyDbMode()) {
+      const tableResult = await pool.query(`SELECT to_regclass('public.role_permissions') AS relation`);
+      if (!tableResult.rows[0]?.relation) return [];
+      const result = await pool.query(`SELECT * FROM public.role_permissions ORDER BY email ASC`);
+      return result.rows as RolePermission[];
+    }
     const { data } = await supabase.from("role_permissions").select("*");
     return data ?? [];
   }
@@ -2732,6 +2858,13 @@ export class SupabaseStorage implements IStorage {
     if (!user) return null;
     
     // Check if this TD has any assigned pods in the pods table
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT id FROM public.pods WHERE td_id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [user.id],
+      );
+      return result.rows[0]?.id ?? null;
+    }
     const { data: pod } = await supabase
       .from("pods")
       .select("id")

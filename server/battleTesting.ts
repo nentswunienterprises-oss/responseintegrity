@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./storage";
 import { pool } from "./db";
+import { isEmergencyDbMode } from "./emergencyMode";
 import { TUTOR_BATTLE_TEST_PHASES_EXACT } from "./battleTestingBanks";
 import { cleanupLegacyLiveEnrollmentsForNonLiveTutor } from "./tutorAssignmentProtection";
 import {
@@ -407,6 +408,28 @@ async function insertTutorCertificationStatusRow(payload: {
   certification_recovery_note: string | null;
   recovery_required_until: string | null;
 }) {
+  if (isEmergencyDbMode()) {
+    const insertStatus = async (mode: TutorTrainingMode | "suspended") => {
+      await pool.query(
+        `INSERT INTO public.tutor_battle_test_statuses
+          (tutor_assignment_id, tutor_id, mode, module_progress, next_battle_tests, last_synced_at, updated_at, certification_recovery_note, recovery_required_until)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9)`,
+        [payload.tutor_assignment_id, payload.tutor_id, mode, JSON.stringify(payload.module_progress), JSON.stringify(payload.next_battle_tests), payload.last_synced_at, payload.updated_at, payload.certification_recovery_note, payload.recovery_required_until],
+      );
+    };
+    if (payload.mode === "applicant") {
+      try {
+        await insertStatus(payload.mode);
+        return payload.mode;
+      } catch (error) {
+        if (!isLegacyApplicantModePersistenceError(error)) throw error;
+        await insertStatus("training");
+        return "training";
+      }
+    }
+    await insertStatus(payload.mode);
+    return payload.mode;
+  }
   const { error: insertStatusError } = await supabase.from("tutor_battle_test_statuses").insert(payload);
 
   if (insertStatusError && payload.mode === "applicant" && isLegacyApplicantModePersistenceError(insertStatusError)) {
@@ -496,9 +519,20 @@ async function syncTutorCertificationState(
       updated_at: syncedAt,
     }));
 
-    const { error: insertProgressError } = await supabase
-      .from("tutor_battle_test_deep_dive_progress")
-      .insert(progressRows);
+    let insertProgressError: any = null;
+    if (isEmergencyDbMode()) {
+      for (const row of progressRows) {
+        await pool.query(
+          `INSERT INTO public.tutor_battle_test_deep_dive_progress
+            (tutor_assignment_id, tutor_id, phase_key, title, module_key, module_title, historical_state, current_health_state, current_streak, consecutive_drift_count, latest_score, completed_at, last_tested_at, attempts_count, critical_flag, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+          [row.tutor_assignment_id, row.tutor_id, row.phase_key, row.title, row.module_key, row.module_title, row.historical_state, row.current_health_state, row.current_streak, row.consecutive_drift_count, row.latest_score, row.completed_at, row.last_tested_at, row.attempts_count, row.critical_flag, row.updated_at],
+        );
+      }
+    } else {
+      const remote = await supabase.from("tutor_battle_test_deep_dive_progress").insert(progressRows);
+      insertProgressError = remote.error;
+    }
     if (insertProgressError) {
       throw new Error(`Failed to save tutor deep dive progress: ${insertProgressError.message}`);
     }
@@ -568,6 +602,11 @@ async function syncTutorCertificationState(
 }
 
 export async function clearTutorAssignmentCertificationState(tutorAssignmentId: string) {
+  if (isEmergencyDbMode()) {
+    await pool.query(`DELETE FROM public.tutor_battle_test_deep_dive_progress WHERE tutor_assignment_id = $1`, [tutorAssignmentId]);
+    await pool.query(`DELETE FROM public.tutor_battle_test_statuses WHERE tutor_assignment_id = $1`, [tutorAssignmentId]);
+    return;
+  }
   const { error: deleteProgressError } = await supabase
     .from("tutor_battle_test_deep_dive_progress")
     .delete()
@@ -621,10 +660,22 @@ export async function upsertTutorPortableCertificationSnapshot(
   const legacyDeepDiveSelectFields =
     "phase_key, title, module_key, module_title, historical_state, current_health_state, current_streak, latest_score, completed_at, last_tested_at, attempts_count, critical_flag";
 
-  let { data: deepDiveRows, error: deepDiveError } = await supabase
+  let deepDiveRows: any[] | null = null;
+  let deepDiveError: any = null;
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `SELECT ${deepDiveSelectFields} FROM public.tutor_battle_test_deep_dive_progress WHERE tutor_assignment_id = $1`,
+      [tutorAssignmentId],
+    );
+    deepDiveRows = result.rows;
+  } else {
+  const remoteDeepDive = await supabase
     .from("tutor_battle_test_deep_dive_progress")
     .select(deepDiveSelectFields)
     .eq("tutor_assignment_id", tutorAssignmentId);
+  deepDiveRows = remoteDeepDive.data;
+  deepDiveError = remoteDeepDive.error;
+  }
 
   if (deepDiveError?.message?.includes("consecutive_drift_count")) {
     const legacyQuery = await supabase
@@ -643,7 +694,17 @@ export async function upsertTutorPortableCertificationSnapshot(
     throw new Error(`Failed to load tutor deep dive progress for portable snapshot: ${deepDiveError.message}`);
   }
 
-  const { data: statusRow, error: statusError } = await supabase
+  let statusRow: any = null;
+  let statusError: any = null;
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `SELECT mode, module_progress, next_battle_tests, last_synced_at, certification_recovery_note, recovery_required_until
+         FROM public.tutor_battle_test_statuses WHERE tutor_assignment_id = $1 ORDER BY updated_at DESC LIMIT 1`,
+      [tutorAssignmentId],
+    );
+    statusRow = result.rows[0] || null;
+  } else {
+  const remoteStatus = await supabase
     .from("tutor_battle_test_statuses")
     .select(
       "mode, module_progress, next_battle_tests, last_synced_at, certification_recovery_note, recovery_required_until"
@@ -652,6 +713,9 @@ export async function upsertTutorPortableCertificationSnapshot(
     .order("updated_at", { ascending: false })
     .limit(1)
     .maybeSingle();
+  statusRow = remoteStatus.data;
+  statusError = remoteStatus.error;
+  }
 
   if (statusError) {
     throw new Error(`Failed to load tutor certification status for portable snapshot: ${statusError.message}`);
@@ -679,9 +743,25 @@ export async function upsertTutorPortableCertificationSnapshot(
     updated_at: nowIso,
   };
 
-  const { error: upsertError } = await supabase
+  let upsertError: any = null;
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `INSERT INTO public.tutor_portable_certification_snapshots
+        (tutor_id, source_assignment_id, mode, module_progress, next_battle_tests, deep_dive_progress, certification_recovery_note, recovery_required_until, last_synced_at, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10)
+       ON CONFLICT (tutor_id) DO UPDATE SET source_assignment_id = EXCLUDED.source_assignment_id, mode = EXCLUDED.mode,
+         module_progress = EXCLUDED.module_progress, next_battle_tests = EXCLUDED.next_battle_tests,
+         deep_dive_progress = EXCLUDED.deep_dive_progress, certification_recovery_note = EXCLUDED.certification_recovery_note,
+         recovery_required_until = EXCLUDED.recovery_required_until, last_synced_at = EXCLUDED.last_synced_at, updated_at = EXCLUDED.updated_at`,
+      [tutorId, tutorAssignmentId, payload.mode, JSON.stringify(payload.module_progress), JSON.stringify(payload.next_battle_tests), JSON.stringify(payload.deep_dive_progress), payload.certification_recovery_note, payload.recovery_required_until, payload.last_synced_at, payload.updated_at],
+    );
+    void result;
+  } else {
+  const remoteUpsert = await supabase
     .from("tutor_portable_certification_snapshots")
     .upsert(payload, { onConflict: "tutor_id" });
+  upsertError = remoteUpsert.error;
+  }
 
   if (upsertError) {
     throw new Error(`Failed to save tutor portable certification snapshot: ${upsertError.message}`);
@@ -691,13 +771,26 @@ export async function upsertTutorPortableCertificationSnapshot(
 }
 
 export async function hydrateTutorAssignmentFromPortableSnapshot(tutorAssignmentId: string, tutorId: string) {
-  const { data: snapshotRow, error: snapshotError } = await supabase
+  let snapshotRow: any = null;
+  let snapshotError: any = null;
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `SELECT mode, module_progress, next_battle_tests, deep_dive_progress, certification_recovery_note, recovery_required_until, last_synced_at
+         FROM public.tutor_portable_certification_snapshots WHERE tutor_id = $1 LIMIT 1`,
+      [tutorId],
+    );
+    snapshotRow = result.rows[0] || null;
+  } else {
+  const remoteSnapshot = await supabase
     .from("tutor_portable_certification_snapshots")
     .select(
       "mode, module_progress, next_battle_tests, deep_dive_progress, certification_recovery_note, recovery_required_until, last_synced_at"
     )
     .eq("tutor_id", tutorId)
     .maybeSingle();
+  snapshotRow = remoteSnapshot.data;
+  snapshotError = remoteSnapshot.error;
+  }
 
   if (snapshotError) {
     throw new Error(`Failed to load tutor portable certification snapshot: ${snapshotError.message}`);
@@ -734,9 +827,20 @@ export async function hydrateTutorAssignmentFromPortableSnapshot(tutorAssignment
       updated_at: syncedAt,
     }));
 
-    const { error: insertProgressError } = await supabase
-      .from("tutor_battle_test_deep_dive_progress")
-      .insert(progressRows);
+    let insertProgressError: any = null;
+    if (isEmergencyDbMode()) {
+      for (const row of progressRows) {
+        await pool.query(
+          `INSERT INTO public.tutor_battle_test_deep_dive_progress
+            (tutor_assignment_id, tutor_id, phase_key, title, module_key, module_title, historical_state, current_health_state, current_streak, consecutive_drift_count, latest_score, completed_at, last_tested_at, attempts_count, critical_flag, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+          [row.tutor_assignment_id, row.tutor_id, row.phase_key, row.title, row.module_key, row.module_title, row.historical_state, row.current_health_state, row.current_streak, row.consecutive_drift_count, row.latest_score, row.completed_at, row.last_tested_at, row.attempts_count, row.critical_flag, row.updated_at],
+        );
+      }
+    } else {
+      const remote = await supabase.from("tutor_battle_test_deep_dive_progress").insert(progressRows);
+      insertProgressError = remote.error;
+    }
     if (insertProgressError) {
       throw new Error(`Failed to restore tutor deep dive progress: ${insertProgressError.message}`);
     }
@@ -779,7 +883,25 @@ async function loadTutorCertificationSnapshots(assignmentIds: string[]) {
     };
   }
 
-  const { data: statusRows, error: statusError } = await supabase
+  let statusRows: any[] = [];
+  let deepDiveRows: any[] = [];
+  if (isEmergencyDbMode()) {
+    const [statusResult, deepDiveResult] = await Promise.all([
+      pool.query(
+        `SELECT tutor_assignment_id, tutor_id, mode, module_progress, next_battle_tests, last_synced_at, certification_recovery_note, recovery_required_until
+         FROM public.tutor_battle_test_statuses WHERE tutor_assignment_id::text = ANY($1::text[])`,
+        [assignmentIds],
+      ),
+      pool.query(
+        `SELECT tutor_assignment_id, tutor_id, phase_key, title, module_key, module_title, historical_state, current_health_state, current_streak, consecutive_drift_count, latest_score, completed_at, last_tested_at, attempts_count, critical_flag
+         FROM public.tutor_battle_test_deep_dive_progress WHERE tutor_assignment_id::text = ANY($1::text[])`,
+        [assignmentIds],
+      ),
+    ]);
+    statusRows = statusResult.rows;
+    deepDiveRows = deepDiveResult.rows;
+  } else {
+  const { data: remoteStatusRows, error: statusError } = await supabase
     .from("tutor_battle_test_statuses")
     .select("tutor_assignment_id, tutor_id, mode, module_progress, next_battle_tests, last_synced_at, certification_recovery_note, recovery_required_until")
     .in("tutor_assignment_id", assignmentIds);
@@ -787,6 +909,7 @@ async function loadTutorCertificationSnapshots(assignmentIds: string[]) {
     throw new Error(`Failed to load tutor certification statuses: ${statusError.message}`);
   }
 
+  statusRows = remoteStatusRows || [];
   const deepDiveSelectFields =
     "tutor_assignment_id, tutor_id, phase_key, title, module_key, module_title, historical_state, current_health_state, current_streak, consecutive_drift_count, latest_score, completed_at, last_tested_at, attempts_count, critical_flag";
   const legacyDeepDiveSelectFields =
@@ -812,6 +935,8 @@ async function loadTutorCertificationSnapshots(assignmentIds: string[]) {
 
   if (deepDiveError) {
     throw new Error(`Failed to load tutor deep dive certification progress: ${deepDiveError.message}`);
+  }
+  deepDiveRows = deepDiveRows || [];
   }
 
   const statusByAssignmentId = new Map<string, TutorBattleTestStatusRow>();
@@ -1337,7 +1462,36 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
     completed_at: completedAt,
   };
 
-  const { data: runRow, error: runError } = await supabase.from("battle_test_runs").insert(runInsert).select("*").single();
+  let runRow: any;
+  let runError: any = null;
+  let emergencyClient: Awaited<ReturnType<typeof pool.connect>> | null = null;
+  if (isEmergencyDbMode()) {
+    emergencyClient = await pool.connect();
+    try {
+      await emergencyClient.query("BEGIN");
+      const columns = Object.keys(runInsert);
+      const jsonColumns = new Set(["selected_phase_keys", "phase_scores", "weak_phases", "critical_fail_reasons"]);
+      const values = columns.map((column) => {
+        const value = (runInsert as any)[column];
+        return jsonColumns.has(column) ? JSON.stringify(value) : value;
+      });
+      const placeholders = values.map((_, index) => `$${index + 1}`).join(", ");
+      const result = await emergencyClient.query(
+        `INSERT INTO public.battle_test_runs (${columns.map((column) => `"${column}"`).join(", ")}) VALUES (${placeholders}) RETURNING *`,
+        values,
+      );
+      runRow = result.rows[0];
+    } catch (error) {
+      await emergencyClient.query("ROLLBACK").catch(() => undefined);
+      emergencyClient.release();
+      emergencyClient = null;
+      throw error;
+    }
+  } else {
+    const remote = await supabase.from("battle_test_runs").insert(runInsert).select("*").single();
+    runRow = remote.data;
+    runError = remote.error;
+  }
   if (runError) {
     throw new Error(`Failed to save battle test run: ${runError.message}`);
   }
@@ -1375,7 +1529,24 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
       })
     );
 
-    const { error: repLogError } = await supabase.from("battle_test_rep_logs").insert(repLogRows);
+    let repLogError: any = null;
+    if (isEmergencyDbMode()) {
+      for (const row of repLogRows) {
+        const columns = Object.keys(row);
+        const jsonColumns = new Set(["fail_indicators", "scoring_guide"]);
+        const values = columns.map((column) =>
+          jsonColumns.has(column) ? JSON.stringify((row as any)[column]) : (row as any)[column]
+        );
+        const placeholders = values.map((_, index) => `$${index + 1}`).join(", ");
+        await emergencyClient!.query(
+          `INSERT INTO public.battle_test_rep_logs (${columns.map((column) => `"${column}"`).join(", ")}) VALUES (${placeholders})`,
+          values,
+        );
+      }
+    } else {
+      const remote = await supabase.from("battle_test_rep_logs").insert(repLogRows);
+      repLogError = remote.error;
+    }
     if (repLogError) {
       throw new Error(`Failed to save battle test logs: ${repLogError.message}`);
     }
@@ -1383,8 +1554,21 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
     if (subjectType === "tutor" && tutorAssignmentId) {
       await syncTutorCertificationState(tutorAssignmentId, subjectUserId, outcome.state);
     }
+    if (emergencyClient) {
+      await emergencyClient.query("COMMIT");
+      emergencyClient.release();
+      emergencyClient = null;
+    }
   } catch (repLogFailure) {
-    await supabase.from("battle_test_runs").delete().eq("id", runRow.id);
+    if (isEmergencyDbMode()) {
+      if (emergencyClient) {
+        await emergencyClient.query("ROLLBACK").catch(() => undefined);
+        emergencyClient.release();
+        emergencyClient = null;
+      }
+    } else {
+      await supabase.from("battle_test_runs").delete().eq("id", runRow.id);
+    }
     throw repLogFailure instanceof Error
       ? repLogFailure
       : new Error("Failed to save battle test logs.");
@@ -1403,11 +1587,23 @@ export async function buildPodBattleTestingSummary(
   tdMeta?: TdBattleTestingMeta | null,
 ) {
   const summary = getEmptySummary(podId);
-  const { data, error } = await supabase
+  let data: any[] = [];
+  let error: any = null;
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `SELECT * FROM public.battle_test_runs WHERE pod_id::text = $1 ORDER BY completed_at DESC`,
+      [podId],
+    );
+    data = result.rows;
+  } else {
+  const remote = await supabase
     .from("battle_test_runs")
     .select("*")
     .eq("pod_id", podId)
     .order("completed_at", { ascending: false });
+  data = remote.data || [];
+  error = remote.error;
+  }
 
   if (error) {
     throw new Error(`Failed to load battle-testing runs: ${error.message}`);
@@ -1638,11 +1834,23 @@ export async function getBattleTestRunHistoryForPod(
     currentTutorIds?: string[];
   }
 ) {
-  const { data, error } = await supabase
+  let data: any[] = [];
+  let error: any = null;
+  if (isEmergencyDbMode()) {
+    const result = await pool.query(
+      `SELECT * FROM public.battle_test_runs WHERE pod_id::text = $1 ORDER BY completed_at DESC`,
+      [podId],
+    );
+    data = result.rows;
+  } else {
+  const remote = await supabase
     .from("battle_test_runs")
     .select("*")
     .eq("pod_id", podId)
     .order("completed_at", { ascending: false });
+  data = remote.data || [];
+  error = remote.error;
+  }
 
   if (error) {
     throw new Error(`Failed to load battle-testing history: ${error.message}`);
@@ -1653,7 +1861,12 @@ export async function getBattleTestRunHistoryForPod(
   );
   let portableTutorRows: any[] = [];
   if (currentTutorIds.length > 0) {
-    const portableTutorQuery = await supabase
+    const portableTutorQuery = isEmergencyDbMode()
+      ? { data: (await pool.query(
+          `SELECT * FROM public.battle_test_runs WHERE subject_type = 'tutor' AND subject_user_id::text = ANY($1::text[]) ORDER BY completed_at DESC`,
+          [currentTutorIds],
+        )).rows, error: null }
+      : await supabase
       .from("battle_test_runs")
       .select("*")
       .eq("subject_type", "tutor")
@@ -1703,22 +1916,30 @@ export async function getBattleTestRunDetail(
   runId: string,
   nameByUserId: Record<string, string>,
 ) {
-  const { data: runData, error: runError } = await supabase
+  const runQuery = isEmergencyDbMode()
+    ? { data: (await pool.query(`SELECT * FROM public.battle_test_runs WHERE id::text = $1 LIMIT 1`, [runId])).rows[0] || null, error: null }
+    : await supabase
     .from("battle_test_runs")
     .select("*")
     .eq("id", runId)
     .single();
+  const runData = runQuery.data;
+  const runError = runQuery.error;
 
   if (runError || !runData) {
     throw new Error(`Failed to load battle-testing run: ${runError?.message || "Run not found"}`);
   }
 
-  const { data: repData, error: repError } = await supabase
+  const repQuery = isEmergencyDbMode()
+    ? { data: (await pool.query(`SELECT * FROM public.battle_test_rep_logs WHERE run_id::text = $1 ORDER BY phase_key ASC, question_order ASC`, [runId])).rows, error: null }
+    : await supabase
     .from("battle_test_rep_logs")
     .select("*")
     .eq("run_id", runId)
     .order("phase_key", { ascending: true })
     .order("question_order", { ascending: true });
+  const repData = repQuery.data;
+  const repError = repQuery.error;
 
   if (repError) {
     throw new Error(`Failed to load battle-testing rep logs: ${repError.message}`);

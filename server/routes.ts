@@ -12386,18 +12386,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!rows.length) return [];
 
       const applicationIds = rows.map((row) => row.id).filter(Boolean);
-      const { data: acceptances, error: acceptanceError } = await supabase
-        .from("affiliate_onboarding_acceptances")
-        .select("*")
-        .in("application_id", applicationIds)
-        .order("accepted_at", { ascending: false });
+      let acceptances: any[];
+      let acceptanceError: any = null;
+      if (isEmergencyDbMode()) {
+        acceptances = (await pool.query(
+          `SELECT * FROM public.affiliate_onboarding_acceptances
+            WHERE application_id::text = ANY($1::text[]) ORDER BY accepted_at DESC`,
+          [applicationIds],
+        )).rows;
+      } else {
+        const result = await supabase.from("affiliate_onboarding_acceptances").select("*")
+          .in("application_id", applicationIds).order("accepted_at", { ascending: false });
+        acceptances = result.data || [];
+        acceptanceError = result.error;
+      }
 
       if (acceptanceError) {
         console.error("Error hydrating affiliate onboarding acceptances:", acceptanceError);
       }
 
       const acceptancesByApplication = new Map<string, any[]>();
-      for (const row of acceptances || []) {
+      for (const row of acceptances) {
         const appId = String(row.application_id);
         const current = acceptancesByApplication.get(appId) || [];
         current.push(row);
@@ -12415,6 +12424,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     };
 
     const getAffiliateApplicationsByQuery = async (query: { userId?: string; status?: string } = {}) => {
+      if (isEmergencyDbMode()) {
+        const values: unknown[] = [];
+        const conditions: string[] = [];
+        if (query.userId) { values.push(query.userId); conditions.push(`user_id = $${values.length}`); }
+        if (query.status) { values.push(query.status); conditions.push(`status::text = $${values.length}`); }
+        const result = await pool.query(
+          `SELECT * FROM public.affiliate_applications ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""} ORDER BY created_at DESC`,
+          values,
+        );
+        return hydrateAffiliateApplications(result.rows);
+      }
       let builder = supabase.from("affiliate_applications").select("*").order("created_at", { ascending: false });
 
       if (query.userId) {
@@ -12537,18 +12557,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!rows.length) return [];
 
       const applicationIds = rows.map((row) => row.id).filter(Boolean);
-      const { data: acceptances, error: acceptanceError } = await supabase
-        .from("td_onboarding_acceptances")
-        .select("*")
-        .in("application_id", applicationIds)
-        .order("accepted_at", { ascending: false });
+      let acceptances: any[];
+      let acceptanceError: any = null;
+      if (isEmergencyDbMode()) {
+        acceptances = (await pool.query(
+          `SELECT * FROM public.td_onboarding_acceptances
+            WHERE application_id::text = ANY($1::text[]) ORDER BY accepted_at DESC`,
+          [applicationIds],
+        )).rows;
+      } else {
+        const result = await supabase.from("td_onboarding_acceptances").select("*")
+          .in("application_id", applicationIds).order("accepted_at", { ascending: false });
+        acceptances = result.data || [];
+        acceptanceError = result.error;
+      }
 
       if (acceptanceError) {
         console.error("Error hydrating TD onboarding acceptances:", acceptanceError);
       }
 
       const acceptancesByApplication = new Map<string, any[]>();
-      for (const row of acceptances || []) {
+      for (const row of acceptances) {
         const appId = String(row.application_id);
         const current = acceptancesByApplication.get(appId) || [];
         current.push(row);
@@ -12566,6 +12595,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     };
 
     const getTdApplicationsByQuery = async (query: { userId?: string; status?: string } = {}) => {
+      if (isEmergencyDbMode()) {
+        const values: unknown[] = [];
+        const conditions: string[] = [];
+        if (query.userId) { values.push(query.userId); conditions.push(`user_id = $${values.length}`); }
+        if (query.status) { values.push(query.status); conditions.push(`status::text = $${values.length}`); }
+        const result = await pool.query(
+          `SELECT * FROM public.td_applications ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""} ORDER BY created_at DESC`,
+          values,
+        );
+        return hydrateTdApplications(result.rows);
+      }
       let builder = supabase.from("td_applications").select("*").order("created_at", { ascending: false });
 
       if (query.userId) {
@@ -13530,12 +13570,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
         }
 
-        const { data: assignedSandboxEnrollments, error } = await supabase
-          .from("parent_enrollments")
-          .select("id")
-          .eq("assigned_tutor_id", tutorId)
-          .eq("is_sandbox_account", true)
-          .in("status", [...ACTIVE_PARENT_ENROLLMENT_STATUSES]);
+        let assignedSandboxEnrollments: any[] | null;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT id FROM public.parent_enrollments
+              WHERE assigned_tutor_id = $1 AND is_sandbox_account = true
+                AND status::text = ANY($2::text[])`,
+            [tutorId, [...ACTIVE_PARENT_ENROLLMENT_STATUSES]],
+          );
+          assignedSandboxEnrollments = result.rows;
+        } else {
+          const result = await supabase.from("parent_enrollments")
+            .select("id").eq("assigned_tutor_id", tutorId).eq("is_sandbox_account", true)
+            .in("status", [...ACTIVE_PARENT_ENROLLMENT_STATUSES]);
+          assignedSandboxEnrollments = result.data;
+          error = result.error;
+        }
 
         if (error) {
           throw new Error(`Failed to verify Sandbox roster after provisioning: ${error.message}`);
@@ -17501,13 +17552,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       threads.map((thread) => [thread.audience, thread])
     ) as Record<CommunicationAudience, any>;
 
-    const { data: messageRows, error: messageError } = await supabase
-      .from("student_communication_messages")
-      .select("*")
-      .eq("student_id", student.id)
-      .order("created_at", { ascending: true });
-
-    if (messageError) throw messageError;
+    let messageRows: any[];
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT * FROM public.student_communication_messages WHERE student_id = $1 ORDER BY created_at ASC`,
+        [student.id],
+      );
+      messageRows = result.rows;
+    } else {
+      const { data, error } = await supabase
+        .from("student_communication_messages")
+        .select("*")
+        .eq("student_id", student.id)
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      messageRows = data || [];
+    }
 
     const messagesByAudience: Record<CommunicationAudience, any[]> = {
       parent: [],
@@ -17515,10 +17575,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     };
 
     const messageRowsById = new Map<string, any>(
-      (messageRows || []).map((row: any) => [String(row.id), row])
+      messageRows.map((row: any) => [String(row.id), row])
     );
 
-    for (const row of messageRows || []) {
+    for (const row of messageRows) {
       const audience = String(row.audience || "") as CommunicationAudience;
       if (!COMMUNICATION_AUDIENCES.includes(audience)) continue;
 
@@ -17752,6 +17812,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
 
   const getTTScheduledSessionsByStudent = async (studentId: string) => {
+    if (isEmergencyDbMode()) {
+      const result = await pool.query(
+        `SELECT ${SCHEDULED_SESSION_SELECT}
+           FROM public.scheduled_sessions
+          WHERE student_id = $1
+            AND status = ANY($2::text[])
+          ORDER BY scheduled_time DESC`,
+        [studentId, ["completed", "ready", "live", "confirmed"]],
+      );
+      return result.rows || [];
+    }
     const { data: sessions } = await supabase
       .from("scheduled_sessions")
       .select(SCHEDULED_SESSION_SELECT)
@@ -20984,20 +21055,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
       requireRole(["coo"]),
       async (_req: Request, res: Response) => {
         try {
-          const [links, leads, applications, users, enrollments, assignments, trialCases, trialPlacements, closes, parents, payments, proposals] = await Promise.all([
-            supabase.from("affiliate_codes").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("leads").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("tutor_applications").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("users").select("id, name, first_name, last_name, email, role, production_link_code, tracking_source, tracking_campaign, created_at").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("parent_enrollments").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("tutor_assignments").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("tutor_trial_cases").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("tutor_trial_placements").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("closes").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("parents").select("user_id, onboarding_type").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("payment_transactions").select("enrollment_id, parent_id, proposal_id, provider, payment_status, paid_at, amount").then(({ data, error }) => { if (error) throw error; return data || []; }),
-            supabase.from("onboarding_proposals").select("id, enrollment_id, student_id, tutor_id, accepted_at").then(({ data, error }) => { if (error) throw error; return data || []; }),
-          ]);
+          let links: any[], leads: any[], applications: any[], users: any[], enrollments: any[], assignments: any[], trialCases: any[], trialPlacements: any[], closes: any[], parents: any[], payments: any[], proposals: any[];
+          if (isEmergencyDbMode()) {
+            const selectRows = async (sql: string) => (await pool.query(sql)).rows;
+            [links, leads, applications, users, enrollments, assignments, trialCases, trialPlacements, closes, parents, payments, proposals] = await Promise.all([
+              selectRows("SELECT * FROM public.affiliate_codes"),
+              selectRows("SELECT * FROM public.leads"),
+              selectRows("SELECT * FROM public.tutor_applications"),
+              selectRows("SELECT id, name, first_name, last_name, email, role, production_link_code, tracking_source, tracking_campaign, created_at FROM public.users"),
+              selectRows("SELECT * FROM public.parent_enrollments"),
+              selectRows("SELECT * FROM public.tutor_assignments"),
+              selectRows("SELECT * FROM public.tutor_trial_cases"),
+              selectRows("SELECT * FROM public.tutor_trial_placements"),
+              selectRows("SELECT * FROM public.closes"),
+              selectRows("SELECT user_id, onboarding_type FROM public.parents"),
+              selectRows("SELECT enrollment_id, parent_id, proposal_id, provider, payment_status, paid_at, amount FROM public.payment_transactions"),
+              selectRows("SELECT id, enrollment_id, student_id, tutor_id, accepted_at FROM public.onboarding_proposals"),
+            ]);
+          } else {
+            [links, leads, applications, users, enrollments, assignments, trialCases, trialPlacements, closes, parents, payments, proposals] = await Promise.all([
+              supabase.from("affiliate_codes").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("leads").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("tutor_applications").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("users").select("id, name, first_name, last_name, email, role, production_link_code, tracking_source, tracking_campaign, created_at").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("parent_enrollments").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("tutor_assignments").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("tutor_trial_cases").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("tutor_trial_placements").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("closes").select("*").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("parents").select("user_id, onboarding_type").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("payment_transactions").select("enrollment_id, parent_id, proposal_id, provider, payment_status, paid_at, amount").then(({ data, error }) => { if (error) throw error; return data || []; }),
+              supabase.from("onboarding_proposals").select("id, enrollment_id, student_id, tutor_id, accepted_at").then(({ data, error }) => { if (error) throw error; return data || []; }),
+            ]);
+          }
           res.json(buildProductionEconomy({ links, leads, applications, users, enrollments, assignments, trialCases, trialPlacements, closes, parents, payments, proposals }));
         } catch (error) {
           console.error("[COO PRODUCTION ECONOMY] Error:", error);
@@ -21012,6 +21102,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
       requireRole(["coo"]),
       async (req: Request, res: Response) => {
         try {
+          if (isEmergencyDbMode()) {
+            const { rows } = await pool.query(
+              `SELECT l.id, l.user_id, l.production_link_code, l.tracking_source, l.created_at,
+                      l.affiliate_type, l.affiliate_name, l.lead_type, l.onboarding_type, l.full_name,
+                      u.first_name, u.last_name, u.email,
+                      ac.type AS code_type, ac.person_name, ac.entity_name
+                 FROM public.leads l
+                 LEFT JOIN public.users u ON u.id = l.user_id
+                 LEFT JOIN LATERAL (
+                   SELECT type, person_name, entity_name FROM public.affiliate_codes
+                    WHERE affiliate_id = l.affiliate_id ORDER BY created_at ASC LIMIT 1
+                 ) ac ON true
+                ORDER BY l.created_at DESC`,
+            );
+            return res.json(rows.map((lead: any) => {
+              const isOrganic = !lead.production_link_code;
+              const affiliateType = lead.code_type || lead.affiliate_type || "";
+              const affiliateName = lead.person_name || lead.entity_name || lead.affiliate_name || "";
+              return {
+                id: lead.id,
+                parentName: `${lead.first_name || ""} ${lead.last_name || ""}`.trim(),
+                userEmail: lead.email || "",
+                status: lead.tracking_source || (isOrganic ? "organic" : "production"),
+                createdAt: lead.created_at,
+                affiliateType: isOrganic ? "organic" : (affiliateType || "production"),
+                affiliateName: isOrganic ? "" : (affiliateName || lead.production_link_code || ""),
+                leadType: lead.lead_type || "",
+                onboardingType: lead.onboarding_type || "",
+                fullName: lead.full_name || "",
+              };
+            }));
+          }
           // Fetch all leads (include affiliate_type, affiliate_name, lead_type, onboarding_type, full_name)
           const { data: leads, error } = await supabase
             .from("leads")
@@ -21134,17 +21256,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Get all affiliates
         const affiliates = await storage.getUsersByRole("affiliate");
         
-        // Import supabase from storage
-        const supabase = (storage as any).supabase;
-        
         // Get all leads and closes - only count actual affiliate relationships
-        const { data: leads = [] } = await supabase
-          .from("leads")
-          .select("*");
-        
-        const { data: closes = [] } = await supabase
-          .from("closes")
-          .select("*");
+        let leads: any[];
+        let closes: any[];
+        if (isEmergencyDbMode()) {
+          const [leadResult, closeResult] = await Promise.all([
+            pool.query("SELECT * FROM public.leads"),
+            pool.query("SELECT * FROM public.closes"),
+          ]);
+          leads = leadResult.rows;
+          closes = closeResult.rows;
+        } else {
+          const supabase = (storage as any).supabase;
+          const [leadResult, closeResult] = await Promise.all([
+            supabase.from("leads").select("*"),
+            supabase.from("closes").select("*"),
+          ]);
+          leads = leadResult.data || [];
+          closes = closeResult.data || [];
+        }
         
         // Affiliate details - only count their own leads/closes
         const affiliateDetails = affiliates.map(aff => {
@@ -21406,11 +21536,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const dbUser = (req as any).dbUser;
         const { runId } = req.params;
-        const { data: runLookup, error: lookupError } = await supabase
-          .from("battle_test_runs")
-          .select("pod_id, subject_type, subject_user_id")
-          .eq("id", runId)
-          .single();
+        let runLookup: any;
+        let lookupError: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT pod_id, subject_type, subject_user_id FROM public.battle_test_runs WHERE id = $1 LIMIT 1`,
+            [runId],
+          );
+          runLookup = result.rows[0] || null;
+        } else {
+          const result = await supabase.from("battle_test_runs")
+            .select("pod_id, subject_type, subject_user_id").eq("id", runId).single();
+          runLookup = result.data;
+          lookupError = result.error;
+        }
 
         if (lookupError || !runLookup) {
           return res.status(404).json({ message: "Battle-testing run not found" });
@@ -21849,6 +21988,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     async (req: Request, res: Response) => {
       try {
         const { affiliateId } = req.params;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT * FROM public.encounters WHERE affiliate_id = $1 ORDER BY created_at DESC`,
+            [affiliateId],
+          );
+          return res.json(result.rows);
+        }
         const supabase = (storage as any).supabase;
         
         const { data: encounters } = await supabase
@@ -21873,6 +22019,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     async (req: Request, res: Response) => {
       try {
         const { affiliateId } = req.params;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT * FROM public.leads WHERE affiliate_id = $1 ORDER BY created_at DESC`,
+            [affiliateId],
+          );
+          return res.json(result.rows);
+        }
         const supabase = (storage as any).supabase;
         
         const { data: leads } = await supabase
@@ -21897,6 +22050,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     async (req: Request, res: Response) => {
       try {
         const { affiliateId } = req.params;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT c.* FROM public.closes c
+              WHERE c.parent_id IN (SELECT l.user_id FROM public.leads l WHERE l.affiliate_id = $1)
+              ORDER BY c.created_at DESC`,
+            [affiliateId],
+          );
+          return res.json(result.rows);
+        }
         const supabase = (storage as any).supabase;
         
         // Get leads for this affiliate first
@@ -21933,6 +22095,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     requireRole(["coo"]),
     async (req: Request, res: Response) => {
       try {
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT * FROM public.leads WHERE affiliate_id IS NULL ORDER BY created_at DESC`,
+          );
+          return res.json(result.rows);
+        }
         const supabase = (storage as any).supabase;
         
         const { data: leads } = await supabase
@@ -21956,6 +22124,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     requireRole(["coo"]),
     async (req: Request, res: Response) => {
       try {
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT c.* FROM public.closes c
+              WHERE c.parent_id IN (SELECT l.user_id FROM public.leads l WHERE l.affiliate_id IS NULL)
+              ORDER BY c.created_at DESC`,
+          );
+          return res.json(result.rows);
+        }
         const supabase = (storage as any).supabase;
         
         // Get organic leads (affiliate_id = null)
@@ -22330,10 +22506,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
             });
           }
 
-          const { data: existingAssignments, error: assignmentsError } = await supabase
-            .from("tutor_assignments")
-            .select("tutor_id, pod_id")
-            .in("tutor_id", tutorIds);
+          let existingAssignments: any[];
+          let assignmentsError: any = null;
+          if (isEmergencyDbMode()) {
+            existingAssignments = (await pool.query(
+              `SELECT tutor_id, pod_id FROM public.tutor_assignments WHERE tutor_id::text = ANY($1::text[])`,
+              [tutorIds],
+            )).rows;
+          } else {
+            const result = await supabase.from("tutor_assignments").select("tutor_id, pod_id").in("tutor_id", tutorIds);
+            existingAssignments = result.data || [];
+            assignmentsError = result.error;
+          }
 
           if (assignmentsError) {
             throw new Error(`Failed to validate tutor assignments: ${assignmentsError.message}`);
@@ -22554,19 +22738,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         const certificationMode = await getTutorCertificationMode(tutorId);
         await cleanupLegacyLiveEnrollmentsForNonLiveTutor(tutorId, certificationMode);
-        let assignedEnrollmentsQuery = supabase
-          .from("parent_enrollments")
-          .select("id, user_id, student_full_name, assigned_student_id, status, current_step, parent_full_name, parent_email, is_sandbox_account, assignment_lane")
-          .eq("assigned_tutor_id", tutorId)
-          .in("status", [...ACTIVE_PARENT_ENROLLMENT_STATUSES, "awaiting_tutor_acceptance"]);
-
-        if (certificationMode === "sandbox") {
-          assignedEnrollmentsQuery = assignedEnrollmentsQuery.eq("is_sandbox_account", true);
-        } else if (certificationMode === "trial") {
-          assignedEnrollmentsQuery = assignedEnrollmentsQuery.eq("assignment_lane", "trial");
+        let assignedEnrollments: any[] | null;
+        if (isEmergencyDbMode()) {
+          const values: unknown[] = [tutorId, [...ACTIVE_PARENT_ENROLLMENT_STATUSES, "awaiting_tutor_acceptance"]];
+          const conditions = ["assigned_tutor_id = $1", "status::text = ANY($2::text[])"];
+          if (certificationMode === "sandbox") conditions.push("is_sandbox_account = true");
+          else if (certificationMode === "trial") conditions.push("assignment_lane = 'trial'");
+          const result = await pool.query(
+            `SELECT id, user_id, student_full_name, assigned_student_id, status, current_step,
+                    parent_full_name, parent_email, is_sandbox_account, assignment_lane
+               FROM public.parent_enrollments WHERE ${conditions.join(" AND ")}`,
+            values,
+          );
+          assignedEnrollments = result.rows;
+        } else {
+          let assignedEnrollmentsQuery = supabase
+            .from("parent_enrollments")
+            .select("id, user_id, student_full_name, assigned_student_id, status, current_step, parent_full_name, parent_email, is_sandbox_account, assignment_lane")
+            .eq("assigned_tutor_id", tutorId)
+            .in("status", [...ACTIVE_PARENT_ENROLLMENT_STATUSES, "awaiting_tutor_acceptance"]);
+          if (certificationMode === "sandbox") assignedEnrollmentsQuery = assignedEnrollmentsQuery.eq("is_sandbox_account", true);
+          else if (certificationMode === "trial") assignedEnrollmentsQuery = assignedEnrollmentsQuery.eq("assignment_lane", "trial");
+          assignedEnrollments = (await assignedEnrollmentsQuery).data;
         }
-
-        let { data: assignedEnrollments } = await assignedEnrollmentsQuery;
 
         // Backward-compatible fallback if assigned_student_id is missing in older DB variants
         if (!assignedEnrollments) {
@@ -22697,14 +22891,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const { studentId } = req.params;
         console.log("📋 COO requesting identity sheet for student:", studentId);
         
-        // Direct query to check what's in DB
-        const { data: directData, error: directError } = await supabase
-          .from("students")
-          .select("*")
-          .eq("id", studentId);
-        console.log("📋 Direct query result:", JSON.stringify(directData, null, 2));
-        console.log("📋 Direct query error:", directError);
-        
         const student = await storage.getStudent(studentId);
         
         if (!student) {
@@ -22749,17 +22935,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(404).json({ message: "Student not found" });
         }
 
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT * FROM public.assignments WHERE student_id = $1 ORDER BY created_at DESC`,
+            [studentId],
+          );
+          return res.json(result.rows);
+        }
+
         const { data: assignments, error } = await supabase
           .from("assignments")
           .select("*")
           .eq("student_id", studentId)
           .order("created_at", { ascending: false });
-
         if (error) {
           console.error("Error fetching assignments:", error);
           return res.status(500).json({ message: "Failed to fetch assignments" });
         }
-
         res.json(assignments || []);
       } catch (error) {
         console.error("Error fetching student assignments for COO:", error);
@@ -22782,29 +22974,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(404).json({ message: "Student not found" });
         }
 
-        const { data: drillRows, error: drillRowsError } = await supabase
-          .from("intro_session_drills")
-          .select("id, student_id, tutor_id, drill, submitted_at")
-          .eq("student_id", studentId)
-          .order("submitted_at", { ascending: false });
-
-        if (drillRowsError) {
-          throw drillRowsError;
+        let drillRows: any[];
+        let reports: any[];
+        if (isEmergencyDbMode()) {
+          const [drillResult, reportResult] = await Promise.all([
+            pool.query(
+              `SELECT id, student_id, tutor_id, drill, submitted_at
+                 FROM public.intro_session_drills WHERE student_id = $1 ORDER BY submitted_at DESC`,
+              [studentId],
+            ),
+            pool.query(`SELECT * FROM public.parent_reports WHERE student_id = $1 ORDER BY sent_at DESC`, [studentId]),
+          ]);
+          drillRows = drillResult.rows;
+          reports = reportResult.rows;
+        } else {
+          const [drillResult, reportResult] = await Promise.all([
+            supabase.from("intro_session_drills").select("id, student_id, tutor_id, drill, submitted_at").eq("student_id", studentId).order("submitted_at", { ascending: false }),
+            supabase.from("parent_reports").select("*").eq("student_id", studentId).order("sent_at", { ascending: false }),
+          ]);
+          if (drillResult.error) throw drillResult.error;
+          if (reportResult.error) throw reportResult.error;
+          drillRows = drillResult.data || [];
+          reports = reportResult.data || [];
         }
 
-        const sessions = aggregateDeterministicSessions(drillRows || []);
+        const sessions = aggregateDeterministicSessions(drillRows);
 
-        const { data: reports, error: reportsError } = await supabase
-          .from("parent_reports")
-          .select("*")
-          .eq("student_id", studentId)
-          .order("sent_at", { ascending: false });
-
-        if (reportsError) {
-          throw reportsError;
-        }
-
-        const enrichedReports = (reports || []).map((report: any) => ({
+        const enrichedReports = reports.map((report: any) => ({
           id: report.id,
           tutorId: report.tutor_id,
           studentId: report.student_id,
@@ -22853,30 +23049,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
 
         const sessions = await getTTScheduledSessionsByStudent(studentId);
-
-        // Get parent reports
-        const { data: parentReports, error: reportsError } = await supabase
-          .from("parent_reports")
-          .select("*")
-          .eq("student_id", studentId)
-          .order("created_at", { ascending: false });
-
-        // Get TD feedback
-        const { data: tdFeedback, error: feedbackError } = await supabase
-          .from("td_feedback")
-          .select("*")
-          .eq("student_id", studentId)
-          .order("created_at", { ascending: false });
-
-        if (reportsError || feedbackError) {
-          console.error("Error fetching tracking data:", { reportsError, feedbackError });
-          return res.status(500).json({ message: "Failed to fetch tracking data" });
+        let parentReports: any[];
+        let tdFeedback: any[];
+        if (isEmergencyDbMode()) {
+          const [reportsResult, feedbackTableResult] = await Promise.all([
+            pool.query(`SELECT * FROM public.parent_reports WHERE student_id = $1 ORDER BY created_at DESC`, [studentId]),
+            pool.query(`SELECT to_regclass('public.td_feedback') AS relation`),
+          ]);
+          parentReports = reportsResult.rows;
+          tdFeedback = feedbackTableResult.rows[0]?.relation
+            ? (await pool.query(`SELECT * FROM public.td_feedback WHERE student_id = $1 ORDER BY created_at DESC`, [studentId])).rows
+            : [];
+        } else {
+          const [reportsResult, feedbackResult] = await Promise.all([
+            supabase.from("parent_reports").select("*").eq("student_id", studentId).order("created_at", { ascending: false }),
+            supabase.from("td_feedback").select("*").eq("student_id", studentId).order("created_at", { ascending: false }),
+          ]);
+          if (reportsResult.error || feedbackResult.error) {
+            console.error("Error fetching tracking data:", { reportsError: reportsResult.error, feedbackError: feedbackResult.error });
+            return res.status(500).json({ message: "Failed to fetch tracking data" });
+          }
+          parentReports = reportsResult.data || [];
+          tdFeedback = feedbackResult.data || [];
         }
 
         res.json({
           sessions: sessions || [],
-          parentReports: parentReports || [],
-          tdFeedback: tdFeedback || [],
+          parentReports,
+          tdFeedback,
         });
       } catch (error) {
         console.error("Error fetching student tracking for COO:", error);
@@ -22926,12 +23126,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const { podId } = req.params;
 
-        const { data: assignmentRow, error: assignmentError } = await supabase
-          .from("tutor_assignments")
-          .select("id, tutor_id, pod_id")
-          .eq("id", assignmentId)
-          .eq("pod_id", podId)
-          .maybeSingle();
+        let assignmentRow: any;
+        let assignmentError: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT id, tutor_id, pod_id FROM public.tutor_assignments WHERE id = $1 AND pod_id = $2 LIMIT 1`,
+            [assignmentId, podId],
+          );
+          assignmentRow = result.rows[0] || null;
+        } else {
+          const result = await supabase.from("tutor_assignments").select("id, tutor_id, pod_id")
+            .eq("id", assignmentId).eq("pod_id", podId).maybeSingle();
+          assignmentRow = result.data;
+          assignmentError = result.error;
+        }
 
         if (assignmentError) {
           throw new Error(`Failed to load tutor assignment: ${assignmentError.message}`);
@@ -23065,10 +23273,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
 
         // Check for assignments in other pods
-        const { data: existingAssignments, error: assignmentsError } = await supabase
-          .from("tutor_assignments")
-          .select("tutor_id, pod_id")
-          .in("tutor_id", tutorIds);
+        let existingAssignments: any[];
+        let assignmentsError: any = null;
+        if (isEmergencyDbMode()) {
+          existingAssignments = (await pool.query(
+            `SELECT tutor_id, pod_id FROM public.tutor_assignments WHERE tutor_id::text = ANY($1::text[])`,
+            [tutorIds],
+          )).rows;
+        } else {
+          const result = await supabase.from("tutor_assignments").select("tutor_id, pod_id").in("tutor_id", tutorIds);
+          existingAssignments = result.data || [];
+          assignmentsError = result.error;
+        }
 
         if (assignmentsError) {
           throw new Error(`Failed to validate tutor assignments: ${assignmentsError.message}`);
@@ -25512,19 +25728,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const reviewerId = (req.session as any).userId;
         const { id } = req.params;
-        const { data, error } = await supabase
-          .from("td_applications")
-          .update({
-            status: "approved",
-            reviewed_by: reviewerId,
-            reviewed_at: new Date(),
-            document_submission_step: 1,
-            documents_status: INITIAL_TD_DOCUMENT_STATUSES,
-            updated_at: new Date(),
-          })
-          .eq("id", id)
-          .select("*")
-          .single();
+        let data: any;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.td_applications SET status = 'approved', reviewed_by = $2, reviewed_at = NOW(),
+                    document_submission_step = 1, documents_status = $3::jsonb, updated_at = NOW()
+              WHERE id = $1 RETURNING *`,
+            [id, reviewerId, JSON.stringify(INITIAL_TD_DOCUMENT_STATUSES)],
+          );
+          data = result.rows[0] || null;
+        } else {
+          const result = await supabase.from("td_applications").update({
+            status: "approved", reviewed_by: reviewerId, reviewed_at: new Date(), document_submission_step: 1,
+            documents_status: INITIAL_TD_DOCUMENT_STATUSES, updated_at: new Date(),
+          }).eq("id", id).select("*").single();
+          data = result.data;
+          error = result.error;
+        }
 
         if (error || !data) {
           return res.status(404).json({ message: "TD application not found" });
@@ -25558,18 +25779,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const reviewerId = (req.session as any).userId;
         const { id } = req.params;
         const reason = String(req.body?.reason || "").trim() || "Application not accepted";
-        const { data, error } = await supabase
-          .from("td_applications")
-          .update({
-            status: "rejected",
-            reviewed_by: reviewerId,
-            reviewed_at: new Date(),
-            rejection_reason: reason,
+        let data: any;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.td_applications SET status = 'rejected', reviewed_by = $2, reviewed_at = NOW(),
+                    rejection_reason = $3, updated_at = NOW() WHERE id = $1 RETURNING *`,
+            [id, reviewerId, reason],
+          );
+          data = result.rows[0] || null;
+        } else {
+          const result = await supabase.from("td_applications").update({
+            status: "rejected", reviewed_by: reviewerId, reviewed_at: new Date(), rejection_reason: reason,
             updated_at: new Date(),
-          })
-          .eq("id", id)
-          .select("*")
-          .single();
+          }).eq("id", id).select("*").single();
+          data = result.data;
+          error = result.error;
+        }
 
         if (error || !data) {
           return res.status(404).json({ message: "TD application not found" });
@@ -25622,20 +25848,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         documentsStatus["7"] = approved ? "approved" : "rejected";
         const allApproved = ["1", "2", "3", "4", "5", "6", "7"].every((step) => String(documentsStatus[step] || "") === "approved");
 
-        const { data, error } = await supabase
-          .from("td_applications")
-          .update({
-            documents_status: documentsStatus,
-            document_submission_step: 7,
-            doc_7_submission_reviewed_at: new Date(),
+        let data: any;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.td_applications SET documents_status = $2::jsonb, document_submission_step = 7,
+                    doc_7_submission_reviewed_at = NOW(), doc_7_submission_reviewed_by = $3,
+                    doc_7_submission_rejection_reason = $4, onboarding_completed_at = $5, updated_at = NOW()
+              WHERE id = $1 RETURNING *`,
+            [id, JSON.stringify(documentsStatus), reviewerId, approved ? null : (rejectionReason || "Identification copy rejected"), allApproved ? new Date() : null],
+          );
+          data = result.rows[0] || null;
+        } else {
+          const result = await supabase.from("td_applications").update({
+            documents_status: documentsStatus, document_submission_step: 7, doc_7_submission_reviewed_at: new Date(),
             doc_7_submission_reviewed_by: reviewerId,
             doc_7_submission_rejection_reason: approved ? null : (rejectionReason || "Identification copy rejected"),
-            onboarding_completed_at: allApproved ? new Date() : null,
-            updated_at: new Date(),
-          })
-          .eq("id", id)
-          .select("*")
-          .single();
+            onboarding_completed_at: allApproved ? new Date() : null, updated_at: new Date(),
+          }).eq("id", id).select("*").single();
+          data = result.data;
+          error = result.error;
+        }
 
         if (error || !data) {
           throw new Error(error?.message || "Failed to review TD identification");
@@ -26214,22 +26447,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const reviewerId = (req.session as any).userId;
         const { id } = req.params;
-        const { data, error } = await supabase
-          .from("affiliate_applications")
-          .update({
-            status: "approved",
-            reviewed_by: reviewerId,
-            reviewed_at: new Date(),
-            document_submission_step: 1,
-            doc_5_submission_reviewed_at: null,
-            doc_5_submission_reviewed_by: null,
-            doc_5_submission_rejection_reason: null,
-            documents_status: INITIAL_EGP_DOCUMENT_STATUSES,
-            updated_at: new Date(),
-          })
-          .eq("id", id)
-          .select("*")
-          .single();
+        let data: any;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.affiliate_applications SET status = 'approved', reviewed_by = $2, reviewed_at = NOW(),
+                    document_submission_step = 1, doc_5_submission_reviewed_at = NULL,
+                    doc_5_submission_reviewed_by = NULL, doc_5_submission_rejection_reason = NULL,
+                    documents_status = $3::jsonb, updated_at = NOW() WHERE id = $1 RETURNING *`,
+            [id, reviewerId, JSON.stringify(INITIAL_EGP_DOCUMENT_STATUSES)],
+          );
+          data = result.rows[0] || null;
+        } else {
+          const result = await supabase.from("affiliate_applications").update({
+            status: "approved", reviewed_by: reviewerId, reviewed_at: new Date(), document_submission_step: 1,
+            doc_5_submission_reviewed_at: null, doc_5_submission_reviewed_by: null,
+            doc_5_submission_rejection_reason: null, documents_status: INITIAL_EGP_DOCUMENT_STATUSES, updated_at: new Date(),
+          }).eq("id", id).select("*").single();
+          data = result.data;
+          error = result.error;
+        }
 
         if (error || !data) {
           return res.status(404).json({ message: "Affiliate application not found" });
@@ -26264,18 +26501,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const { id } = req.params;
         const reason = String(req.body?.reason || "").trim();
 
-        const { data, error } = await supabase
-          .from("affiliate_applications")
-          .update({
-            status: "rejected",
-            reviewed_by: reviewerId,
-            reviewed_at: new Date(),
-            rejection_reason: reason,
+        let data: any;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.affiliate_applications SET status = 'rejected', reviewed_by = $2, reviewed_at = NOW(),
+                    rejection_reason = $3, updated_at = NOW() WHERE id = $1 RETURNING *`,
+            [id, reviewerId, reason],
+          );
+          data = result.rows[0] || null;
+        } else {
+          const result = await supabase.from("affiliate_applications").update({
+            status: "rejected", reviewed_by: reviewerId, reviewed_at: new Date(), rejection_reason: reason,
             updated_at: new Date(),
-          })
-          .eq("id", id)
-          .select("*")
-          .single();
+          }).eq("id", id).select("*").single();
+          data = result.data;
+          error = result.error;
+        }
 
         if (error || !data) {
           return res.status(404).json({ message: "Affiliate application not found" });
@@ -26333,20 +26575,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
         documentsStatus["5"] = approved ? "approved" : "rejected";
         const allApproved = ["1", "2", "3", "4", "5"].every((step) => String(documentsStatus[step] || "") === "approved");
 
-        const { data, error } = await supabase
-          .from("affiliate_applications")
-          .update({
-            documents_status: documentsStatus,
-            document_submission_step: approved ? 5 : 5,
-            doc_5_submission_reviewed_at: new Date(),
+        let data: any;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.affiliate_applications SET documents_status = $2::jsonb, document_submission_step = 5,
+                    doc_5_submission_reviewed_at = NOW(), doc_5_submission_reviewed_by = $3,
+                    doc_5_submission_rejection_reason = $4, onboarding_completed_at = $5, updated_at = NOW()
+              WHERE id = $1 RETURNING *`,
+            [id, JSON.stringify(documentsStatus), reviewerId,
+              approved ? null : (rejectionReason || "Certified ID copy rejected. Please upload a corrected certified copy."),
+              approved && allApproved ? new Date() : null],
+          );
+          data = result.rows[0] || null;
+        } else {
+          const result = await supabase.from("affiliate_applications").update({
+            documents_status: documentsStatus, document_submission_step: 5, doc_5_submission_reviewed_at: new Date(),
             doc_5_submission_reviewed_by: reviewerId,
             doc_5_submission_rejection_reason: approved ? null : rejectionReason || "Certified ID copy rejected. Please upload a corrected certified copy.",
-            onboarding_completed_at: approved && allApproved ? new Date() : null,
-            updated_at: new Date(),
-          })
-          .eq("id", id)
-          .select("*")
-          .single();
+            onboarding_completed_at: approved && allApproved ? new Date() : null, updated_at: new Date(),
+          }).eq("id", id).select("*").single();
+          data = result.data;
+          error = result.error;
+        }
 
         if (error || !data) {
           throw new Error(error?.message || "Failed to review EGP certified ID copy");
@@ -26412,9 +26663,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         let availableForPods = 0;
         try {
           // Get all tutor assignments
-          const { data: assignments } = await supabase
-            .from("tutor_assignments")
-            .select("tutor_id");
+          let assignments: any[];
+          if (isEmergencyDbMode()) {
+            assignments = (await pool.query(`SELECT tutor_id FROM public.tutor_assignments`)).rows;
+          } else {
+            assignments = (await supabase.from("tutor_assignments").select("tutor_id")).data || [];
+          }
           
           const assignedTutorIds = new Set(assignments?.map(a => a.tutor_id) || []);
           
@@ -26434,10 +26688,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const currentMonth = new Date();
           const firstDay = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1);
 
-          let { data: trafficEnrollments, error: enrollError } = await supabase
-            .from("parent_enrollments")
-            .select("id, created_at, assigned_tutor_id, parent_email, parent_full_name, student_full_name, is_sandbox_account, current_step")
-            .order("created_at", { ascending: false });
+          let trafficEnrollments: any[] | null;
+          let enrollError: any = null;
+          if (isEmergencyDbMode()) {
+            const result = await pool.query(
+              `SELECT id, created_at, assigned_tutor_id, parent_email, parent_full_name,
+                      student_full_name, is_sandbox_account, current_step
+                 FROM public.parent_enrollments ORDER BY created_at DESC`,
+            );
+            trafficEnrollments = result.rows;
+          } else {
+            const result = await supabase.from("parent_enrollments")
+              .select("id, created_at, assigned_tutor_id, parent_email, parent_full_name, student_full_name, is_sandbox_account, current_step")
+              .order("created_at", { ascending: false });
+            trafficEnrollments = result.data;
+            enrollError = result.error;
+          }
 
           if (enrollError) {
             const message = String((enrollError as any)?.message || "").toLowerCase();
@@ -26476,11 +26742,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Get people count from registry
         let peopleCount = 0;
         try {
-          const { count: pCount } = await supabase
-            .from("people_registry")
-            .select("*", { count: "exact", head: true })
-            .eq("status", "active");
-          peopleCount = pCount || 0;
+          if (isEmergencyDbMode()) {
+            const result = await pool.query(`SELECT count(*)::int AS count FROM public.people_registry WHERE status = 'active'`);
+            peopleCount = Number(result.rows[0]?.count || 0);
+          } else {
+            const { count } = await supabase.from("people_registry").select("*", { count: "exact", head: true }).eq("status", "active");
+            peopleCount = count || 0;
+          }
         } catch (e) {
           console.warn("Could not fetch people count:", e);
         }
@@ -26488,11 +26756,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Get open disputes count
         let openDisputes = 0;
         try {
-          const { count: dCount } = await supabase
-            .from("disputes")
-            .select("*", { count: "exact", head: true })
-            .in("status", ["open", "under_review", "escalated"]);
-          openDisputes = dCount || 0;
+          if (isEmergencyDbMode()) {
+            const result = await pool.query(
+              `SELECT count(*)::int AS count FROM public.disputes WHERE status::text = ANY($1::text[])`,
+              [["open", "under_review", "escalated"]],
+            );
+            openDisputes = Number(result.rows[0]?.count || 0);
+          } else {
+            const { count } = await supabase.from("disputes").select("*", { count: "exact", head: true }).in("status", ["open", "under_review", "escalated"]);
+            openDisputes = count || 0;
+          }
         } catch (e) {
           console.warn("Could not fetch disputes count:", e);
         }
@@ -26532,10 +26805,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
     async (req: Request, res: Response) => {
       try {
         // Try full projection first; fall back if some optional columns are not present in older DBs.
-        let { data, error } = await supabase
-          .from("parent_enrollments")
-          .select("id, user_id, parent_full_name, parent_phone, parent_email, parent_city, student_full_name, student_grade, school_name, response_symptoms, topic_response_symptoms, response_signal_scores, topic_response_signal_scores, recommended_starting_phase, topic_recommended_starting_phases, previous_tutoring, internet_access, parent_motivation, status, current_step, assigned_tutor_id, assigned_student_id, created_at, updated_at")
-          .order("created_at", { ascending: false });
+        let data: any[] | null;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT id, user_id, parent_full_name, parent_phone, parent_email, parent_city,
+                    student_full_name, student_grade, school_name, response_symptoms,
+                    topic_response_symptoms, response_signal_scores, topic_response_signal_scores,
+                    recommended_starting_phase, topic_recommended_starting_phases,
+                    previous_tutoring, internet_access, parent_motivation, status, current_step,
+                    assigned_tutor_id, assigned_student_id, created_at, updated_at
+               FROM public.parent_enrollments ORDER BY created_at DESC`,
+          );
+          data = result.rows;
+        } else {
+          const result = await supabase
+            .from("parent_enrollments")
+            .select("id, user_id, parent_full_name, parent_phone, parent_email, parent_city, student_full_name, student_grade, school_name, response_symptoms, topic_response_symptoms, response_signal_scores, topic_response_signal_scores, recommended_starting_phase, topic_recommended_starting_phases, previous_tutoring, internet_access, parent_motivation, status, current_step, assigned_tutor_id, assigned_student_id, created_at, updated_at")
+            .order("created_at", { ascending: false });
+          data = result.data;
+          error = result.error;
+        }
 
         if (error) {
           const message = String((error as any)?.message || "").toLowerCase();
@@ -26580,13 +26870,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         let podMap = new Map<string, { podName: string | null; status: string | null }>();
 
         if (tutorIds.length > 0) {
-          const { data: tutorsData } = await supabase
-            .from("users")
-            .select("id, name, email")
-            .in("id", tutorIds);
+          let tutorsData: any[];
+          if (isEmergencyDbMode()) {
+            const result = await pool.query(
+              `SELECT id, name, email FROM public.users WHERE id::text = ANY($1::text[])`,
+              [tutorIds],
+            );
+            tutorsData = result.rows;
+          } else {
+            const result = await supabase.from("users").select("id, name, email").in("id", tutorIds);
+            tutorsData = result.data || [];
+          }
 
           tutorMap = new Map(
-            (tutorsData || []).map((t: any) => [
+            tutorsData.map((t: any) => [
               t.id,
               {
                 name: t.name || null,
@@ -26595,13 +26892,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
             ])
           );
 
-          const { data: tutorAssignmentsData } = await supabase
-            .from("tutor_assignments")
-            .select("tutor_id, pod_id")
-            .in("tutor_id", tutorIds);
+          let tutorAssignmentsData: any[];
+          if (isEmergencyDbMode()) {
+            const result = await pool.query(
+              `SELECT tutor_id, pod_id FROM public.tutor_assignments WHERE tutor_id::text = ANY($1::text[])`,
+              [tutorIds],
+            );
+            tutorAssignmentsData = result.rows;
+          } else {
+            const result = await supabase.from("tutor_assignments").select("tutor_id, pod_id").in("tutor_id", tutorIds);
+            tutorAssignmentsData = result.data || [];
+          }
 
           assignmentMap = new Map(
-            (tutorAssignmentsData || []).map((a: any) => [
+            tutorAssignmentsData.map((a: any) => [
               a.tutor_id,
               {
                 podId: a.pod_id || null,
@@ -26611,20 +26915,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
           const podIds = Array.from(
             new Set(
-              (tutorAssignmentsData || [])
+              tutorAssignmentsData
                 .map((a: any) => a.pod_id)
                 .filter((id: any) => !!id)
             )
           );
 
           if (podIds.length > 0) {
-            const { data: podsData } = await supabase
-              .from("pods")
-              .select("id, pod_name, status")
-              .in("id", podIds);
+            let podsData: any[];
+            if (isEmergencyDbMode()) {
+              const result = await pool.query(
+                `SELECT id, pod_name, status FROM public.pods WHERE id::text = ANY($1::text[])`,
+                [podIds],
+              );
+              podsData = result.rows;
+            } else {
+              const result = await supabase.from("pods").select("id, pod_name, status").in("id", podIds);
+              podsData = result.data || [];
+            }
 
             podMap = new Map(
-              (podsData || []).map((p: any) => [
+              podsData.map((p: any) => [
                 p.id,
                 {
                   podName: p.pod_name || null,
@@ -27054,11 +27365,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
         }
 
-        const { data: enrollment, error: enrollmentError } = await supabase
-          .from("parent_enrollments")
-          .select("*")
-          .eq("id", enrollmentId)
-          .maybeSingle();
+        let enrollment: any;
+        let enrollmentError: any = null;
+        if (isEmergencyDbMode()) {
+          enrollment = (await pool.query(`SELECT * FROM public.parent_enrollments WHERE id = $1 LIMIT 1`, [enrollmentId])).rows[0] || null;
+        } else {
+          const result = await supabase.from("parent_enrollments").select("*").eq("id", enrollmentId).maybeSingle();
+          enrollment = result.data;
+          enrollmentError = result.error;
+        }
         if (enrollmentError || !enrollment) {
           return res.status(404).json({ message: "Enrollment not found" });
         }
@@ -27092,18 +27407,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
         placementCreated = placementResult.created;
 
-        const { data: updatedEnrollment, error: updateError } = await supabase
-          .from("parent_enrollments")
-          .update({
-            assigned_tutor_id: tutorId,
-            assigned_student_id: student.id,
-            assignment_lane: "trial",
-            status: "awaiting_tutor_acceptance",
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", enrollmentId)
-          .select()
-          .single();
+        let updatedEnrollment: any;
+        let updateError: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.parent_enrollments
+                SET assigned_tutor_id = $2, assigned_student_id = $3, assignment_lane = 'trial',
+                    status = 'awaiting_tutor_acceptance', updated_at = NOW()
+              WHERE id = $1 RETURNING *`,
+            [enrollmentId, tutorId, student.id],
+          );
+          updatedEnrollment = result.rows[0] || null;
+        } else {
+          const result = await supabase.from("parent_enrollments").update({
+            assigned_tutor_id: tutorId, assigned_student_id: student.id, assignment_lane: "trial",
+            status: "awaiting_tutor_acceptance", updated_at: new Date().toISOString(),
+          }).eq("id", enrollmentId).select().single();
+          updatedEnrollment = result.data;
+          updateError = result.error;
+        }
         if (updateError || !updatedEnrollment) {
           await removeTrialPlacementCreatedDuringFailedAssignment(trialCase.id, enrollmentId);
           placementCreated = false;
@@ -27166,7 +27488,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(400).json({ message: "Tutor ID is required" });
         }
 
-        const { data: demandEnrollment, error: demandError } = await supabase.from("parent_enrollments").select("*").eq("id", enrollmentId).maybeSingle();
+        let demandEnrollment: any;
+        let demandError: any = null;
+        if (isEmergencyDbMode()) {
+          demandEnrollment = (await pool.query(`SELECT * FROM public.parent_enrollments WHERE id = $1 LIMIT 1`, [enrollmentId])).rows[0] || null;
+        } else {
+          const result = await supabase.from("parent_enrollments").select("*").eq("id", enrollmentId).maybeSingle();
+          demandEnrollment = result.data;
+          demandError = result.error;
+        }
         if (demandError) return res.status(500).json({ message: "Failed to verify Demand Production gate" });
         const demandBlock = demandAssignmentBlock(demandEnrollment);
         if (demandBlock) return res.status(409).json({ message: demandBlock });
@@ -27181,11 +27511,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
 
         // Commercial responsibility is separate from governed Trial placement.
-        const { data: tutorStatus, error: statusError } = await supabase
-          .from("tutor_battle_test_statuses")
-          .select("mode")
-          .eq("tutor_id", tutorId)
-          .single();
+        let tutorStatus: any;
+        let statusError: any = null;
+        if (isEmergencyDbMode()) {
+          tutorStatus = (await pool.query(`SELECT mode FROM public.tutor_battle_test_statuses WHERE tutor_id = $1 LIMIT 1`, [tutorId])).rows[0] || null;
+          if (!tutorStatus) statusError = new Error("Certification status not found");
+        } else {
+          const result = await supabase.from("tutor_battle_test_statuses").select("mode").eq("tutor_id", tutorId).single();
+          tutorStatus = result.data;
+          statusError = result.error;
+        }
 
         if (statusError || !tutorStatus) {
           return res.status(400).json({ message: "Tutor certification status not found. Complete battle testing first." });
@@ -27207,11 +27542,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
           "confirmed",
         ];
 
-        const { count: currentAssignedStudentCount, error: assignmentCountError } = await supabase
-          .from("parent_enrollments")
-          .select("id", { count: "exact", head: true })
-          .eq("assigned_tutor_id", tutorId)
-          .in("status", activeEnrollmentStatuses);
+        let currentAssignedStudentCount: number | null = null;
+        let assignmentCountError: any = null;
+        if (isEmergencyDbMode()) {
+          currentAssignedStudentCount = Number((await pool.query(
+            `SELECT count(*)::int AS count FROM public.parent_enrollments
+              WHERE assigned_tutor_id = $1 AND status::text = ANY($2::text[])`,
+            [tutorId, activeEnrollmentStatuses],
+          )).rows[0]?.count || 0);
+        } else {
+          const result = await supabase.from("parent_enrollments").select("id", { count: "exact", head: true })
+            .eq("assigned_tutor_id", tutorId).in("status", activeEnrollmentStatuses);
+          currentAssignedStudentCount = result.count;
+          assignmentCountError = result.error;
+        }
 
         if (assignmentCountError) {
           console.error("Error checking tutor student capacity:", assignmentCountError);
@@ -27225,16 +27569,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
 
         // Update the parent enrollment with the assigned tutor, but do not set to 'assigned' until tutor accepts
-        const { data, error } = await supabase
-          .from("parent_enrollments")
-          .update({
-            assigned_tutor_id: tutorId,
-            assignment_lane: "commercial",
-            status: "awaiting_tutor_acceptance",
+        let data: any[] | null;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.parent_enrollments
+                SET assigned_tutor_id = $2, assignment_lane = 'commercial',
+                    status = 'awaiting_tutor_acceptance', updated_at = NOW()
+              WHERE id = $1 RETURNING *`,
+            [enrollmentId, tutorId],
+          );
+          data = result.rows;
+        } else {
+          const result = await supabase.from("parent_enrollments").update({
+            assigned_tutor_id: tutorId, assignment_lane: "commercial", status: "awaiting_tutor_acceptance",
             updated_at: new Date().toISOString(),
-          })
-          .eq("id", enrollmentId)
-          .select();
+          }).eq("id", enrollmentId).select();
+          data = result.data;
+          error = result.error;
+        }
 
         if (error) {
           console.error("Error updating enrollment:", error);
@@ -27301,11 +27654,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const { enrollmentId } = req.params;
 
-        let { data: enrollment, error: enrollmentError } = await supabase
-          .from("parent_enrollments")
-          .select("id, user_id, student_full_name, assigned_tutor_id, assigned_student_id, status, proposal_id, current_step")
-          .eq("id", enrollmentId)
-          .maybeSingle();
+        let enrollment: any;
+        let enrollmentError: any = null;
+        if (isEmergencyDbMode()) {
+          enrollment = (await pool.query(
+            `SELECT id, user_id, student_full_name, assigned_tutor_id, assigned_student_id, status, proposal_id, current_step
+               FROM public.parent_enrollments WHERE id = $1 LIMIT 1`,
+            [enrollmentId],
+          )).rows[0] || null;
+        } else {
+          const result = await supabase.from("parent_enrollments")
+            .select("id, user_id, student_full_name, assigned_tutor_id, assigned_student_id, status, proposal_id, current_step")
+            .eq("id", enrollmentId).maybeSingle();
+          enrollment = result.data;
+          enrollmentError = result.error;
+        }
 
         if (enrollmentError) {
           const message = String((enrollmentError as any)?.message || "").toLowerCase();
@@ -27832,6 +28195,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       async (req: Request, res: Response) => {
         try {
           const { id } = req.params;
+        if (isEmergencyDbMode()) {
+          await pool.query(`DELETE FROM public.leadership_pilot_requests WHERE id = $1`, [id]);
+          return res.json({ message: "Pilot request deleted" });
+        }
           const { error } = await supabase
             .from("leadership_pilot_requests")
             .delete()
@@ -27853,6 +28220,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     requireRole(["coo"]),
     async (req: Request, res: Response) => {
       try {
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(`SELECT * FROM public.leadership_pilot_requests ORDER BY submitted_at DESC`);
+          return res.json(result.rows);
+        }
         const { data, error } = await supabase
           .from("leadership_pilot_requests")
           .select("*")
@@ -27905,6 +28276,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       async (req: Request, res: Response) => {
         try {
           const { id } = req.params;
+          if (isEmergencyDbMode()) {
+            await pool.query(`DELETE FROM public.early_intervention_requests WHERE id = $1`, [id]);
+            return res.json({ message: "Pilot request deleted" });
+          }
           const { error } = await supabase
             .from("early_intervention_requests")
             .delete()
@@ -27926,6 +28301,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     requireRole(["coo"]),
     async (req: Request, res: Response) => {
       try {
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(`SELECT * FROM public.early_intervention_requests ORDER BY submitted_at DESC`);
+          return res.json(result.rows);
+        }
         const { data, error } = await supabase
           .from("early_intervention_requests")
           .select("*")
@@ -31814,6 +32193,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         monthKey = nextCycleKey;
       }
 
+      let existingRenewalPaymentQuery: any = null;
       const existingRenewalPayment = isEmergencyDbMode()
         ? (await pool.query(
             `SELECT * FROM public.payment_transactions
@@ -31822,7 +32202,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               ORDER BY created_at DESC LIMIT 1`,
             [parentId, PAYMENT_PROVIDER_PAYFAST, enrollment.id, JSON.stringify({ renewal: true, month_key: monthKey })],
           )).rows[0] || null
-        : (await supabase
+        : (existingRenewalPaymentQuery = await supabase
             .from("payment_transactions")
             .select("*")
             .eq("parent_id", parentId)
