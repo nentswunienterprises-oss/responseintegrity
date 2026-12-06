@@ -32193,6 +32193,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         monthKey = nextCycleKey;
       }
 
+      let existingRenewalPaymentQuery: any = null;
       const existingRenewalPayment = isEmergencyDbMode()
         ? (await pool.query(
             `SELECT * FROM public.payment_transactions
@@ -32201,7 +32202,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               ORDER BY created_at DESC LIMIT 1`,
             [parentId, PAYMENT_PROVIDER_PAYFAST, enrollment.id, JSON.stringify({ renewal: true, month_key: monthKey })],
           )).rows[0] || null
-        : (await supabase
+        : (existingRenewalPaymentQuery = await supabase
             .from("payment_transactions")
             .select("*")
             .eq("parent_id", parentId)
