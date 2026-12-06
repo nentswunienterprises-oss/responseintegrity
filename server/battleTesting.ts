@@ -1464,11 +1464,10 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
 
   let runRow: any;
   let runError: any = null;
-  let emergencyClient: Awaited<ReturnType<typeof pool.connect>> | null = null;
-  if (isEmergencyDbMode()) {
-    emergencyClient = await pool.connect();
+  const transactionClient = isEmergencyDbMode() ? await pool.connect() : null;
+  if (transactionClient) {
     try {
-      await emergencyClient.query("BEGIN");
+      await transactionClient.query("BEGIN");
       const columns = Object.keys(runInsert);
       const jsonColumns = new Set(["selected_phase_keys", "phase_scores", "weak_phases", "critical_fail_reasons"]);
       const values = columns.map((column) => {
@@ -1476,15 +1475,14 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
         return jsonColumns.has(column) ? JSON.stringify(value) : value;
       });
       const placeholders = values.map((_, index) => `$${index + 1}`).join(", ");
-      const result = await emergencyClient.query(
+      const result = await transactionClient.query(
         `INSERT INTO public.battle_test_runs (${columns.map((column) => `"${column}"`).join(", ")}) VALUES (${placeholders}) RETURNING *`,
         values,
       );
       runRow = result.rows[0];
     } catch (error) {
-      await emergencyClient.query("ROLLBACK").catch(() => undefined);
-      emergencyClient.release();
-      emergencyClient = null;
+      await transactionClient.query("ROLLBACK").catch(() => undefined);
+      transactionClient.release();
       throw error;
     }
   } else {
@@ -1530,7 +1528,7 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
     );
 
     let repLogError: any = null;
-    if (isEmergencyDbMode()) {
+    if (transactionClient) {
       for (const row of repLogRows) {
         const columns = Object.keys(row);
         const jsonColumns = new Set(["fail_indicators", "scoring_guide"]);
@@ -1538,7 +1536,7 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
           jsonColumns.has(column) ? JSON.stringify((row as any)[column]) : (row as any)[column]
         );
         const placeholders = values.map((_, index) => `$${index + 1}`).join(", ");
-        await emergencyClient!.query(
+        await transactionClient.query(
           `INSERT INTO public.battle_test_rep_logs (${columns.map((column) => `"${column}"`).join(", ")}) VALUES (${placeholders})`,
           values,
         );
@@ -1554,18 +1552,14 @@ export async function persistBattleTestRun(input: PersistBattleTestRunInput) {
     if (subjectType === "tutor" && tutorAssignmentId) {
       await syncTutorCertificationState(tutorAssignmentId, subjectUserId, outcome.state);
     }
-    if (emergencyClient) {
-      await emergencyClient.query("COMMIT");
-      emergencyClient.release();
-      emergencyClient = null;
+    if (transactionClient) {
+      await transactionClient.query("COMMIT");
+      transactionClient.release();
     }
   } catch (repLogFailure) {
-    if (isEmergencyDbMode()) {
-      if (emergencyClient) {
-        await emergencyClient.query("ROLLBACK").catch(() => undefined);
-        emergencyClient.release();
-        emergencyClient = null;
-      }
+    if (transactionClient) {
+      await transactionClient.query("ROLLBACK").catch(() => undefined);
+      transactionClient.release();
     } else {
       await supabase.from("battle_test_runs").delete().eq("id", runRow.id);
     }
