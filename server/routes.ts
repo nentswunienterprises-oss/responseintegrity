@@ -14049,8 +14049,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   );
 
-  // Tutor responds to intro session (accept/adjust) - singular route
-  app.post("/api/tutor/student/:studentId/intro-session-response", isAuthenticated, requireRole(["tutor"]), async (req: Request, res: Response) => {
+  // Both legacy and current Specialist URLs share one authoritative response path.
+  const respondToTutorIntroSession: any = async (req: Request, res: Response) => {
     try {
       const { studentId } = req.params;
       const dbUser = (req as any).dbUser;
@@ -14058,149 +14058,62 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const student = await storage.getStudent(studentId);
       const studentWorkflow = ((student?.personalProfile as any) || {}).workflow || {};
       const sessionType = studentWorkflow.handoverRequiredAt && !studentWorkflow.handoverCompletedAt ? "handover" : "intro";
-      // Try to find the intro session for this tutor/student
-      const tutorSessionLookupResult: any = await supabase
-        .from("scheduled_sessions")
-        .select(SCHEDULED_SESSION_SELECT)
-        .eq("tutor_id", dbUser.id)
-        .eq("student_id", studentId)
-        .eq("type", sessionType)
-        .order("created_at", { ascending: false })
-        .maybeSingle();
-      let { data: session, error: sessionError } = tutorSessionLookupResult;
-      // If not found, try fallback: find by parent_id where student_id is null
-      if (!session) {
-        // Get parentId for this student
-        const { data: studentRow } = await supabase
-          .from("students")
-          .select("parent_id")
-          .eq("id", studentId)
-          .maybeSingle();
-        const parentId = studentRow?.parent_id;
-        if (parentId) {
-          const fallbackTutorSessionResult: any = await supabase
-            .from("scheduled_sessions")
-            .select(SCHEDULED_SESSION_SELECT)
-            .eq("tutor_id", dbUser.id)
-            .eq("parent_id", parentId)
-            .is("student_id", null)
-            .eq("type", sessionType)
-            .order("created_at", { ascending: false })
-            .maybeSingle();
-          const { data: fallbackSession } = fallbackTutorSessionResult;
-          if (fallbackSession) {
-            session = fallbackSession;
-          }
-        }
-      }
-      if (!session) {
-        return res.status(404).json({ message: "Intro session not found" });
-      }
-      let updateFields = {};
-      if (action === "accept") {
-        updateFields = {
-          tutor_confirmed: true,
-          parent_confirmed: true,
-          status: "confirmed",
-          updated_at: new Date().toISOString(),
-        };
-      } else if (action === "propose_adjustment") {
-        const normalizedScheduledStart = normalizeScheduledInstant(scheduledStart);
-        const requestedTimezone = normalizeScheduledTimeZone(timezone || (session as any).timezone);
-        if (!normalizedScheduledStart || !requestedTimezone) {
-          return res.status(400).json({ message: "A valid ISO 8601 session time and IANA timezone are required." });
-        }
-        // Tutor is proposing an adjustment, so tutor has confirmed, parent must confirm next
-        updateFields = {
-          scheduled_time: normalizedScheduledStart,
-          timezone: requestedTimezone,
-          tutor_confirmed: true,
-          parent_confirmed: false,
-          status: "pending_parent_confirmation",
-          updated_at: new Date().toISOString(),
-        };
-      } else {
-        return res.status(400).json({ message: "Invalid action" });
-      }
-      console.log('[DEBUG] Updating scheduled_sessions', { sessionId: session.id, updateFields });
-      const tutorSessionUpdateResult: any = await supabase
-        .from("scheduled_sessions")
-        .update(updateFields)
-        .eq("id", session.id)
-        .select(SCHEDULED_SESSION_SELECT);
-      const { error: updateError, data: updateData } = tutorSessionUpdateResult;
-      console.log('[DEBUG] Update result', { updateError, updateData });
-      if (updateError) {
-        return res.status(500).json({ message: "Failed to update session", details: updateError });
-      }
-      if (action === "propose_adjustment") {
-        await safeSendPush(
-          session.parent_id,
-          {
-            title: "Session needs confirmation",
-            body: `Your tutor proposed a new ${getSessionDisplayLabel(sessionType)} time. Open Response Integrity to confirm or respond.`,
-            url: "/client/parent/gateway",
-            tag: `parent-intro-session-confirmation-${session.id}`,
-          },
-          "parent intro session confirmation needed",
+      let session: any = null;
+      if (usesDirectProofSessionDatabase()) {
+        const sessionResult = await pool.query(
+          `SELECT ${SCHEDULED_SESSION_SELECT}
+             FROM public.scheduled_sessions
+            WHERE tutor_id::text = $1::text
+              AND student_id::text = $2::text
+              AND type = $3
+            ORDER BY created_at DESC
+            LIMIT 1`,
+          [String(dbUser.id), String(studentId), sessionType],
         );
-      }
-      res.json({
-        success: true,
-      });
-    } catch (error) {
-      console.error("Error in tutor intro session response:", error);
-      res.status(500).json({ message: "Failed to process tutor response" });
-    }
-  });
+        session = sessionResult.rows[0] || null;
 
-  // Alias for plural students route (for consistency)
-  app.post("/api/tutor/students/:studentId/intro-session-response", isAuthenticated, requireRole(["tutor"]), async (req: Request, res: Response) => {
-    try {
-      const { studentId } = req.params;
-      const dbUser = (req as any).dbUser;
-      const { action, scheduledStart, timezone } = req.body;
-      const student = await storage.getStudent(studentId);
-      const studentWorkflow = ((student?.personalProfile as any) || {}).workflow || {};
-      const sessionType = studentWorkflow.handoverRequiredAt && !studentWorkflow.handoverCompletedAt ? "handover" : "intro";
-      // Try to find the intro session for this tutor/student
-      const introSessionPluralLookupResult: any = await supabase
-        .from("scheduled_sessions")
-        .select(SCHEDULED_SESSION_SELECT)
-        .eq("tutor_id", dbUser.id)
-        .eq("student_id", studentId)
-        .eq("type", sessionType)
-        .order("created_at", { ascending: false })
-        .maybeSingle();
-      let { data: session, error: sessionError } = introSessionPluralLookupResult;
-      // If not found, try fallback: find by parent_id where student_id is null
-      if (!session) {
-        // Get parentId for this student
-        const { data: studentRow } = await supabase
-          .from("students")
-          .select("parent_id")
-          .eq("id", studentId)
+        if (!session && student?.parentId) {
+          const fallbackResult = await pool.query(
+            `SELECT ${SCHEDULED_SESSION_SELECT}
+               FROM public.scheduled_sessions
+              WHERE tutor_id::text = $1::text
+                AND parent_id::text = $2::text
+                AND student_id IS NULL
+                AND type = $3
+              ORDER BY created_at DESC
+              LIMIT 1`,
+            [String(dbUser.id), String(student.parentId), sessionType],
+          );
+          session = fallbackResult.rows[0] || null;
+        }
+      } else {
+        const lookupResult: any = await supabase
+          .from("scheduled_sessions")
+          .select(SCHEDULED_SESSION_SELECT)
+          .eq("tutor_id", dbUser.id)
+          .eq("student_id", studentId)
+          .eq("type", sessionType)
+          .order("created_at", { ascending: false })
           .maybeSingle();
-        const parentId = studentRow?.parent_id;
-        if (parentId) {
-          const { data: fallbackSession } = await supabase
+        session = lookupResult.data;
+
+        if (!session && student?.parentId) {
+          const fallbackResult: any = await supabase
             .from("scheduled_sessions")
             .select(SCHEDULED_SESSION_SELECT)
             .eq("tutor_id", dbUser.id)
-            .eq("parent_id", parentId)
+            .eq("parent_id", student.parentId)
             .is("student_id", null)
             .eq("type", sessionType)
             .order("created_at", { ascending: false })
             .maybeSingle();
-          if (fallbackSession) {
-            session = fallbackSession;
-          }
+          session = fallbackResult.data;
         }
       }
       if (!session) {
         return res.status(404).json({ message: "Intro session not found" });
       }
-      let updateFields = {};
+      let updateFields: Record<string, unknown>;
       if (action === "accept") {
         updateFields = {
           tutor_confirmed: true,
@@ -14226,14 +14139,53 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } else {
         return res.status(400).json({ message: "Invalid action" });
       }
-      console.log('[DEBUG] Updating scheduled_sessions', { sessionId: session.id, updateFields });
-      const introSessionUpdateResult: any = await supabase
-        .from("scheduled_sessions")
-        .update(updateFields)
-        .eq("id", session.id)
-        .select(SCHEDULED_SESSION_SELECT);
-      const { error: updateError, data: updateData } = introSessionUpdateResult;
-      console.log('[DEBUG] Update result', { updateError, updateData });
+
+      let updateError: any = null;
+      if (usesDirectProofSessionDatabase()) {
+        const updated = action === "accept"
+          ? await pool.query(
+              `UPDATE public.scheduled_sessions
+                  SET tutor_confirmed = TRUE,
+                      parent_confirmed = TRUE,
+                      status = 'confirmed',
+                      updated_at = NOW()
+                WHERE id::text = $1::text
+                  AND tutor_id::text = $2::text
+                  AND type = $3
+              RETURNING ${SCHEDULED_SESSION_SELECT}`,
+              [String(session.id), String(dbUser.id), sessionType],
+            )
+          : await pool.query(
+              `UPDATE public.scheduled_sessions
+                  SET scheduled_time = $1::timestamptz,
+                      timezone = $2,
+                      tutor_confirmed = TRUE,
+                      parent_confirmed = FALSE,
+                      status = 'pending_parent_confirmation',
+                      updated_at = NOW()
+                WHERE id::text = $3::text
+                  AND tutor_id::text = $4::text
+                  AND type = $5
+              RETURNING ${SCHEDULED_SESSION_SELECT}`,
+              [
+                String(updateFields.scheduled_time),
+                String(updateFields.timezone),
+                String(session.id),
+                String(dbUser.id),
+                sessionType,
+              ],
+            );
+        if (!updated.rows[0]) {
+          return res.status(500).json({ message: "Failed to update session" });
+        }
+      } else {
+        const updateResult: any = await supabase
+          .from("scheduled_sessions")
+          .update(updateFields)
+          .eq("id", session.id)
+          .select(SCHEDULED_SESSION_SELECT);
+        updateError = updateResult.error;
+      }
       if (updateError) {
         return res.status(500).json({ message: "Failed to update session", details: updateError });
       }
@@ -14256,7 +14208,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       console.error("Error in tutor intro session response:", error);
       res.status(500).json({ message: "Failed to process tutor response" });
     }
-  });
+  };
+
+  app.post("/api/tutor/student/:studentId/intro-session-response", isAuthenticated, requireRole(["tutor"]), respondToTutorIntroSession);
+  app.post("/api/tutor/students/:studentId/intro-session-response", isAuthenticated, requireRole(["tutor"]), respondToTutorIntroSession);
 
   app.get(
     "/api/tutor/students/:studentId/training-sessions",
