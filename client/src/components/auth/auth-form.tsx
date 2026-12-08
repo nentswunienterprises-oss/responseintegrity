@@ -147,7 +147,8 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
         const authMode = await getAuthMode();
         const directEmergencySignup =
           (role === "tutor" && (authMode.emergencyDbMode || authMode.proofDbAuthMode)) ||
-          (role === "parent" && authMode.emergencyDbMode);
+          (role === "parent" && authMode.emergencyDbMode) ||
+          (role === "td" && authMode.emergencyDbMode);
         // Determine tracking_source: 'affiliate' if code present, else 'organic'
         let trackingSource = urlTrackingSource;
         if (!trackingSource) {
@@ -197,7 +198,9 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
             title: "Welcome!",
             description: role === "parent"
               ? "Your parent account is ready and you are signed in."
-              : "Your specialist account is ready and you are signed in.",
+              : role === "td"
+                ? "Your Territory Director account is ready and you are signed in."
+                : "Your specialist account is ready and you are signed in.",
           });
         } else if (data.sessionEstablished) {
           // Supabase returned a valid session, so complete signup as a signed-in
@@ -235,7 +238,8 @@ export function AuthForm({ mode, defaultRole = "parent", affiliateCode = "" }: A
         const authMode = await getAuthMode();
         const directDbSession =
           (role === "tutor" && (authMode.emergencyDbMode || authMode.proofDbAuthMode)) ||
-          (role === "parent" && authMode.emergencyDbMode);
+          (role === "parent" && authMode.emergencyDbMode) ||
+          (role === "td" && authMode.emergencyDbMode);
         // Call backend signin endpoint with role validation
         const response = await fetch(`${API_URL}/api/auth/signin`, {
           method: "POST",

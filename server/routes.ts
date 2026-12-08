@@ -20128,8 +20128,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         res.json({
           sessions: sessions || [],
-          parentReports: parentReports || [],
-          tdFeedback: tdFeedback || [],
+          parentReports,
+          tdFeedback,
         });
       } catch (error) {
         console.error("Error fetching tracking data:", error);
@@ -20483,31 +20483,47 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         const certificationMode = await getTutorCertificationMode(tutorId);
         await cleanupLegacyLiveEnrollmentsForNonLiveTutor(tutorId, certificationMode);
-        let assignedEnrollmentsQuery = supabase
-          .from("parent_enrollments")
-          .select("id, user_id, student_full_name, assigned_student_id, status, current_step, parent_full_name, parent_email, is_sandbox_account, assignment_lane")
-          .eq("assigned_tutor_id", tutorId)
-          .in("status", [...ACTIVE_PARENT_ENROLLMENT_STATUSES, "awaiting_tutor_acceptance"]);
-
-        if (certificationMode === "sandbox") {
-          assignedEnrollmentsQuery = assignedEnrollmentsQuery.eq("is_sandbox_account", true);
-        } else if (certificationMode === "trial") {
-          assignedEnrollmentsQuery = assignedEnrollmentsQuery.eq("assignment_lane", "trial");
-        }
-
-        let { data: assignedEnrollments } = await assignedEnrollmentsQuery;
-
-        if (!assignedEnrollments) {
-          let fallbackQuery = supabase
+        let assignedEnrollments: any[] | null = null;
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT id, user_id, student_full_name, assigned_student_id, status, current_step,
+                    parent_full_name, parent_email, is_sandbox_account, assignment_lane
+               FROM public.parent_enrollments
+              WHERE assigned_tutor_id::text = $1::text
+                AND status::text = ANY($2::text[])
+                AND ($3::text <> 'sandbox' OR is_sandbox_account = true)
+                AND ($3::text <> 'trial' OR assignment_lane = 'trial')
+              ORDER BY updated_at DESC`,
+            [tutorId, [...ACTIVE_PARENT_ENROLLMENT_STATUSES, "awaiting_tutor_acceptance"], certificationMode],
+          );
+          assignedEnrollments = result.rows;
+        } else {
+          let assignedEnrollmentsQuery = supabase
             .from("parent_enrollments")
-            .select("id, user_id, student_full_name, status, current_step, parent_full_name, parent_email")
+            .select("id, user_id, student_full_name, assigned_student_id, status, current_step, parent_full_name, parent_email, is_sandbox_account, assignment_lane")
             .eq("assigned_tutor_id", tutorId)
             .in("status", [...ACTIVE_PARENT_ENROLLMENT_STATUSES, "awaiting_tutor_acceptance"]);
+  
           if (certificationMode === "sandbox") {
-            fallbackQuery = fallbackQuery.eq("is_sandbox_account", true);
+            assignedEnrollmentsQuery = assignedEnrollmentsQuery.eq("is_sandbox_account", true);
+          } else if (certificationMode === "trial") {
+            assignedEnrollmentsQuery = assignedEnrollmentsQuery.eq("assignment_lane", "trial");
           }
-          const fallback = await fallbackQuery;
-          assignedEnrollments = fallback.data as any;
+  
+          let { data: assignedEnrollments } = await assignedEnrollmentsQuery;
+  
+          if (!assignedEnrollments) {
+            let fallbackQuery = supabase
+              .from("parent_enrollments")
+              .select("id, user_id, student_full_name, status, current_step, parent_full_name, parent_email")
+              .eq("assigned_tutor_id", tutorId)
+              .in("status", [...ACTIVE_PARENT_ENROLLMENT_STATUSES, "awaiting_tutor_acceptance"]);
+            if (certificationMode === "sandbox") {
+              fallbackQuery = fallbackQuery.eq("is_sandbox_account", true);
+            }
+            const fallback = await fallbackQuery;
+            assignedEnrollments = fallback.data as any;
+          }
         }
 
         if (assignedEnrollments && assignedEnrollments.length > 0) {
@@ -20634,18 +20650,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(403).json({ message: "Unauthorized student access" });
         }
 
-        const { data: assignments, error } = await supabase
-          .from("assignments")
-          .select("*")
-          .eq("student_id", studentId)
-          .order("created_at", { ascending: false });
-
-        if (error) {
-          console.error("Error fetching TD assignments:", error);
-          return res.status(500).json({ message: "Failed to fetch assignments" });
+        let assignments: any[] = [];
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `SELECT * FROM public.assignments
+              WHERE student_id::text = $1::text
+              ORDER BY created_at DESC`,
+            [studentId],
+          );
+          assignments = result.rows;
+        } else {
+          const { data: remoteAssignments, error } = await supabase
+            .from("assignments")
+            .select("*")
+            .eq("student_id", studentId)
+            .order("created_at", { ascending: false });
+  
+          if (error) {
+            console.error("Error fetching TD assignments:", error);
+            return res.status(500).json({ message: "Failed to fetch assignments" });
+          }
+  
+  
+          assignments = remoteAssignments || [];
         }
 
-        res.json(assignments || []);
+        res.json(assignments);
       } catch (error) {
         console.error("Error fetching student assignments for TD:", error);
         res.status(500).json({ message: "Failed to fetch assignments" });
@@ -20671,27 +20701,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(403).json({ message: "Unauthorized student access" });
         }
 
-        const { data: drillRows, error: drillRowsError } = await supabase
-          .from("intro_session_drills")
-          .select("id, student_id, tutor_id, drill, submitted_at")
-          .eq("student_id", studentId)
-          .order("submitted_at", { ascending: false });
-
-        if (drillRowsError) {
-          throw drillRowsError;
+        let drillRows: any[] = [];
+        let reports: any[] = [];
+        if (isEmergencyDbMode()) {
+          const [drillsResult, reportsResult] = await Promise.all([
+            pool.query(
+              `SELECT id, student_id, tutor_id, drill, submitted_at
+                 FROM public.intro_session_drills
+                WHERE student_id::text = $1::text
+                ORDER BY submitted_at DESC`,
+              [studentId],
+            ),
+            pool.query(
+              `SELECT * FROM public.parent_reports
+                WHERE student_id::text = $1::text
+                ORDER BY sent_at DESC`,
+              [studentId],
+            ),
+          ]);
+          drillRows = drillsResult.rows;
+          reports = reportsResult.rows;
+        } else {
+          const { data: remoteDrillRows, error: drillRowsError } = await supabase
+            .from("intro_session_drills")
+            .select("id, student_id, tutor_id, drill, submitted_at")
+            .eq("student_id", studentId)
+            .order("submitted_at", { ascending: false });
+  
+          if (drillRowsError) {
+            throw drillRowsError;
+          }
+          drillRows = remoteDrillRows || [];
+  
+  
+          const { data: remoteReports, error: reportsError } = await supabase
+            .from("parent_reports")
+            .select("*")
+            .eq("student_id", studentId)
+            .order("sent_at", { ascending: false });
+  
+          if (reportsError) {
+            throw reportsError;
+          }
+          reports = remoteReports || [];
+  
+  
         }
 
         const sessions = aggregateDeterministicSessions(drillRows || []);
-
-        const { data: reports, error: reportsError } = await supabase
-          .from("parent_reports")
-          .select("*")
-          .eq("student_id", studentId)
-          .order("sent_at", { ascending: false });
-
-        if (reportsError) {
-          throw reportsError;
-        }
 
         const enrichedReports = (reports || []).map((report: any) => ({
           id: report.id,
@@ -20747,21 +20804,46 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         const sessions = await getTTScheduledSessionsByStudent(studentId);
 
-        const { data: parentReports, error: reportsError } = await supabase
-          .from("parent_reports")
-          .select("*")
-          .eq("student_id", studentId)
-          .order("created_at", { ascending: false });
-
-        const { data: tdFeedback, error: feedbackError } = await supabase
-          .from("td_feedback")
-          .select("*")
-          .eq("student_id", studentId)
-          .order("created_at", { ascending: false });
-
-        if (reportsError || feedbackError) {
-          console.error("Error fetching TD tracking data:", { reportsError, feedbackError });
-          return res.status(500).json({ message: "Failed to fetch tracking data" });
+        let parentReports: any[] = [];
+        let tdFeedback: any[] = [];
+        if (isEmergencyDbMode()) {
+          const [reportsResult, feedbackResult] = await Promise.all([
+            pool.query(
+              `SELECT * FROM public.parent_reports
+                WHERE student_id::text = $1::text
+                ORDER BY created_at DESC`,
+              [studentId],
+            ),
+            pool.query(
+              `SELECT * FROM public.td_feedback
+                WHERE student_id::text = $1::text
+                ORDER BY created_at DESC`,
+              [studentId],
+            ),
+          ]);
+          parentReports = reportsResult.rows;
+          tdFeedback = feedbackResult.rows;
+        } else {
+          const { data: remoteParentReports, error: reportsError } = await supabase
+            .from("parent_reports")
+            .select("*")
+            .eq("student_id", studentId)
+            .order("created_at", { ascending: false });
+  
+          const { data: remoteTdFeedback, error: feedbackError } = await supabase
+            .from("td_feedback")
+            .select("*")
+            .eq("student_id", studentId)
+            .order("created_at", { ascending: false });
+  
+          if (reportsError || feedbackError) {
+            console.error("Error fetching TD tracking data:", { reportsError, feedbackError });
+            return res.status(500).json({ message: "Failed to fetch tracking data" });
+          }
+          parentReports = remoteParentReports || [];
+          tdFeedback = remoteTdFeedback || [];
+  
+  
         }
 
         res.json({
@@ -20823,14 +20905,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         const allCheckIns = [];
         for (const pod of pods) {
-          const { data: rawCheckIns, error: checkInError } = await supabase
-            .from("weekly_check_ins")
-            .select("*")
-            .eq("pod_id", pod.id)
-            .order("week_start_date", { ascending: false });
-
-          if (checkInError) {
-            throw checkInError;
+          let rawCheckIns: any[] = [];
+          if (isEmergencyDbMode()) {
+            const result = await pool.query(
+              `SELECT * FROM public.weekly_check_ins
+                WHERE pod_id::text = $1::text
+                ORDER BY week_start_date DESC`,
+              [pod.id],
+            );
+            rawCheckIns = result.rows;
+          } else {
+            const { data: remoteCheckIns, error: checkInError } = await supabase
+              .from("weekly_check_ins")
+              .select("*")
+              .eq("pod_id", pod.id)
+              .order("week_start_date", { ascending: false });
+  
+            if (checkInError) {
+              throw checkInError;
+            }
+            rawCheckIns = remoteCheckIns || [];
           }
 
           const checkIns = (rawCheckIns || []).map((checkIn: any) => ({
@@ -20893,15 +20987,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         for (const pod of pods) {
           // Get recent check-ins for this pod
-          const { data: rawCheckIns, error: checkInError } = await supabase
-            .from("weekly_check_ins")
-            .select("*")
-            .eq("pod_id", pod.id)
-            .order("week_start_date", { ascending: false })
-            .limit(10);
-
-          if (checkInError) {
-            throw checkInError;
+          let rawCheckIns: any[] = [];
+          if (isEmergencyDbMode()) {
+            const result = await pool.query(
+              `SELECT * FROM public.weekly_check_ins
+                WHERE pod_id::text = $1::text
+                ORDER BY week_start_date DESC\n                LIMIT 10`,
+              [pod.id],
+            );
+            rawCheckIns = result.rows;
+          } else {
+            const { data: remoteCheckIns, error: checkInError } = await supabase
+              .from("weekly_check_ins")
+              .select("*")
+              .eq("pod_id", pod.id)
+              .order("week_start_date", { ascending: false })
+              .limit(10);
+  
+            if (checkInError) {
+              throw checkInError;
+            }
+            rawCheckIns = remoteCheckIns || [];
           }
 
           const checkIns = (rawCheckIns || []).map((checkIn: any) => ({
@@ -25192,7 +25298,58 @@ export async function registerRoutes(app: Express): Promise<Server> {
         let data: any = null;
         let error: any = null;
 
-        if (reusableApplication) {
+        if (isEmergencyDbMode()) {
+          const updateData = reusableApplication
+            ? {
+                ...record,
+                status: "pending",
+                reviewed_by: null,
+                reviewed_at: null,
+                rejection_reason: null,
+                onboarding_completed_at: null,
+                doc_7_submission_url: null,
+                doc_7_submission_uploaded_at: null,
+                doc_7_submission_reviewed_at: null,
+                doc_7_submission_reviewed_by: null,
+                doc_7_submission_rejection_reason: null,
+                document_submission_step: 0,
+                documents_status: { ...INITIAL_TD_DOCUMENT_STATUSES, "1": "not_started" },
+                updated_at: new Date(),
+              }
+            : record;
+          const jsonColumns = new Set(["application_responses", "documents_status"]);
+          const columns = Object.keys(updateData);
+          const values = columns.map((column) => {
+            const value = (updateData as any)[column];
+            return jsonColumns.has(column) ? JSON.stringify(value) : value;
+          });
+          if (reusableApplication) {
+            const assignments = columns.map((column, index) =>
+              `"${column}" = $${index + 1}${jsonColumns.has(column) ? "::jsonb" : ""}`,
+            );
+            values.push(reusableApplication.id);
+            const result = await pool.query(
+              `UPDATE public.td_applications
+                  SET ${assignments.join(", ")}
+                WHERE id::text = $${values.length}::text
+                RETURNING *`,
+              values,
+            );
+            data = result.rows[0] || null;
+          } else {
+            const columnSql = columns.map((column) => `"${column}"`).join(", ");
+            const valuesSql = columns.map((column, index) =>
+              `$${index + 1}${jsonColumns.has(column) ? "::jsonb" : ""}`,
+            ).join(", ");
+            const result = await pool.query(
+              `INSERT INTO public.td_applications (${columnSql})
+               VALUES (${valuesSql})
+               RETURNING *`,
+              values,
+            );
+            data = result.rows[0] || null;
+          }
+        } else if (reusableApplication) {
           const result = await supabase
             .from("td_applications")
             .update({
@@ -25214,7 +25371,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
             .eq("id", reusableApplication.id)
             .select("*")
             .single();
-
           data = result.data;
           error = result.error;
         } else {
@@ -25223,7 +25379,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
             .insert(record)
             .select("*")
             .single();
-
           data = result.data;
           error = result.error;
         }
@@ -25394,107 +25549,226 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(400).json({ message: `Mandatory clause not acknowledged: ${missingClause.label}` });
         }
 
-        const { data: acceptanceRow, error: acceptanceError } = await supabase
-          .from("td_onboarding_acceptances")
-          .insert({
-            application_id: applicationId,
-            user_id: userId,
-            document_step: docStep,
-            document_code: loaded.code,
-            document_title: loaded.title,
-            document_version: loaded.version,
-            document_snapshot: loaded.content,
-            document_checksum: loaded.contentHash,
-            typed_full_name: String(typedFullName).trim(),
-            account_email: application.email,
-            phone_number_snapshot: application.phone || null,
-            accepted_timezone: acceptedTimezone ? String(acceptedTimezone) : null,
-            acceptance_method: "checkbox_typed_name",
-            ip_address: extractRequestIp(req),
-            user_agent: req.headers["user-agent"] || null,
-            device_type: inferDeviceType(req.headers["user-agent"]),
-            platform: platform ? String(platform) : "web",
-            session_id: req.sessionID || null,
-            locale: locale ? String(locale) : null,
-            source_flow: sourceFlow ? String(sourceFlow) : `td_onboarding_step_${docStep}`,
-            form_snapshot_json:
-              formData && typeof formData === "object"
-                ? Object.fromEntries(Object.entries(formData).map(([key, value]) => [String(key), String(value ?? "").trim()]))
-                : null,
-            accepted_clauses_json: definition.mandatoryClauses
-              .filter((clause) => acceptedClauseKeySet.has(clause.key))
-              .map((clause) => clause.key),
-            scroll_completion_percent:
-              typeof scrollCompletionPercent === "number"
-                ? Math.max(0, Math.min(100, Math.round(scrollCompletionPercent)))
-                : null,
-            view_started_at: viewStartedAt ? new Date(viewStartedAt) : null,
-            view_completed_at: viewCompletedAt ? new Date(viewCompletedAt) : null,
-            accept_clicked_at: acceptClickedAt ? new Date(acceptClickedAt) : new Date(),
-          })
-          .select("*")
-          .single();
-
-        if (acceptanceError || !acceptanceRow) {
-          throw new Error(acceptanceError?.message || "Failed to create TD onboarding acceptance");
-        }
-
-        if (definition.mandatoryClauses.length) {
-          const { error: clauseError } = await supabase
-            .from("td_onboarding_clause_acknowledgements")
-            .insert(
-              definition.mandatoryClauses
-                .filter((clause) => acceptedClauseKeySet.has(clause.key))
-                .map((clause) => ({
-                  acceptance_id: acceptanceRow.id,
-                  clause_key: clause.key,
-                  clause_label: clause.label,
-                }))
-            );
-
-          if (clauseError) {
-            throw new Error(clauseError.message);
-          }
-        }
-
-        const { error: eventError } = await supabase
-          .from("td_onboarding_acceptance_events")
-          .insert([
-            {
-              acceptance_id: acceptanceRow.id,
-              application_id: applicationId,
-              user_id: userId,
-              document_step: docStep,
-              event_type: "accepted",
-              payload: {
-                clauses: definition.mandatoryClauses.filter((clause) => acceptedClauseKeySet.has(clause.key)).map((clause) => clause.key),
-                acceptedAt: new Date().toISOString(),
-              },
-            },
-          ]);
-
-        if (eventError) {
-          throw new Error(eventError.message);
-        }
-
         documentsStatus[String(docStep)] = "approved";
         if (docStep < 7 && documentsStatus[String(docStep + 1)] !== "approved") {
           documentsStatus[String(docStep + 1)] = "pending_upload";
         }
+        const allApproved = ["1", "2", "3", "4", "5", "6", "7"].every(
+          (step) => String(documentsStatus[step] || "") === "approved",
+        );
 
-        const allApproved = ["1", "2", "3", "4", "5", "6", "7"].every((step) => String(documentsStatus[step] || "") === "approved");
-        const { error: updateError } = await supabase
-          .from("td_applications")
-          .update({
-            documents_status: documentsStatus,
-            document_submission_step: docStep < 7 ? docStep + 1 : 7,
-            onboarding_completed_at: allApproved ? new Date() : null,
-            updated_at: new Date(),
-          })
-          .eq("id", applicationId);
+        let acceptanceRow: any;
+        if (isEmergencyDbMode()) {
+          const client = await pool.connect();
+          try {
+            await client.query("BEGIN");
+            const acceptedClauses = definition.mandatoryClauses
+              .filter((clause) => acceptedClauseKeySet.has(clause.key))
+              .map((clause) => clause.key);
+            const formSnapshot =
+              formData && typeof formData === "object"
+                ? Object.fromEntries(
+                    Object.entries(formData).map(([key, value]) => [
+                      String(key),
+                      String(value ?? "").trim(),
+                    ]),
+                  )
+                : null;
+            const result = await client.query(
+              `INSERT INTO public.td_onboarding_acceptances (
+                 application_id, user_id, document_step, document_code, document_title,
+                 document_version, document_snapshot, document_checksum, typed_full_name,
+                 account_email, phone_number_snapshot, accepted_timezone, acceptance_method,
+                 ip_address, user_agent, device_type, platform, session_id, locale, source_flow,
+                 form_snapshot_json, accepted_clauses_json, scroll_completion_percent,
+                 view_started_at, view_completed_at, accept_clicked_at
+               ) VALUES (
+                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'checkbox_typed_name',
+                 $13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25
+               ) RETURNING *`,
+              [
+                applicationId,
+                userId,
+                docStep,
+                loaded.code,
+                loaded.title,
+                loaded.version,
+                loaded.content,
+                loaded.contentHash,
+                String(typedFullName).trim(),
+                application.email,
+                application.phone || null,
+                acceptedTimezone ? String(acceptedTimezone) : null,
+                extractRequestIp(req),
+                req.headers["user-agent"] || null,
+                inferDeviceType(req.headers["user-agent"]),
+                platform ? String(platform) : "web",
+                req.sessionID || null,
+                locale ? String(locale) : null,
+                sourceFlow ? String(sourceFlow) : `td_onboarding_step_${docStep}`,
+                formSnapshot,
+                acceptedClauses,
+                typeof scrollCompletionPercent === "number"
+                  ? Math.max(0, Math.min(100, Math.round(scrollCompletionPercent)))
+                  : null,
+                viewStartedAt ? new Date(viewStartedAt) : null,
+                viewCompletedAt ? new Date(viewCompletedAt) : null,
+                acceptClickedAt ? new Date(acceptClickedAt) : new Date(),
+              ],
+            );
+            acceptanceRow = result.rows[0];
+            if (!acceptanceRow) throw new Error("Failed to create TD onboarding acceptance");
 
-        if (updateError) {
-          throw new Error(updateError.message);
+            for (const clause of definition.mandatoryClauses.filter((entry) => acceptedClauseKeySet.has(entry.key))) {
+              await client.query(
+                `INSERT INTO public.td_onboarding_clause_acknowledgements
+                   (acceptance_id, clause_key, clause_label)
+                 VALUES ($1,$2,$3)`,
+                [acceptanceRow.id, clause.key, clause.label],
+              );
+            }
+
+            await client.query(
+              `INSERT INTO public.td_onboarding_acceptance_events
+                 (acceptance_id, application_id, user_id, document_step, event_type, payload)
+               VALUES ($1,$2,$3,$4,'accepted',$5)`,
+              [
+                acceptanceRow.id,
+                applicationId,
+                userId,
+                docStep,
+                {
+                  clauses: acceptedClauses,
+                  acceptedAt: new Date().toISOString(),
+                },
+              ],
+            );
+
+            await client.query(
+              `UPDATE public.td_applications
+                  SET documents_status = $2::jsonb,
+                      document_submission_step = $3,
+                      onboarding_completed_at = $4,
+                      updated_at = NOW()
+                WHERE id::text = $1::text AND user_id::text = $5::text`,
+              [
+                applicationId,
+                JSON.stringify(documentsStatus),
+                docStep < 7 ? docStep + 1 : 7,
+                allApproved ? new Date() : null,
+                userId,
+              ],
+            );
+            await client.query("COMMIT");
+          } catch (error) {
+            await client.query("ROLLBACK").catch(() => undefined);
+            throw error;
+          } finally {
+            client.release();
+          }
+        } else {
+          const { data: acceptanceRow, error: acceptanceError } = await supabase
+            .from("td_onboarding_acceptances")
+            .insert({
+              application_id: applicationId,
+              user_id: userId,
+              document_step: docStep,
+              document_code: loaded.code,
+              document_title: loaded.title,
+              document_version: loaded.version,
+              document_snapshot: loaded.content,
+              document_checksum: loaded.contentHash,
+              typed_full_name: String(typedFullName).trim(),
+              account_email: application.email,
+              phone_number_snapshot: application.phone || null,
+              accepted_timezone: acceptedTimezone ? String(acceptedTimezone) : null,
+              acceptance_method: "checkbox_typed_name",
+              ip_address: extractRequestIp(req),
+              user_agent: req.headers["user-agent"] || null,
+              device_type: inferDeviceType(req.headers["user-agent"]),
+              platform: platform ? String(platform) : "web",
+              session_id: req.sessionID || null,
+              locale: locale ? String(locale) : null,
+              source_flow: sourceFlow ? String(sourceFlow) : `td_onboarding_step_${docStep}`,
+              form_snapshot_json:
+                formData && typeof formData === "object"
+                  ? Object.fromEntries(Object.entries(formData).map(([key, value]) => [String(key), String(value ?? "").trim()]))
+                  : null,
+              accepted_clauses_json: definition.mandatoryClauses
+                .filter((clause) => acceptedClauseKeySet.has(clause.key))
+                .map((clause) => clause.key),
+              scroll_completion_percent:
+                typeof scrollCompletionPercent === "number"
+                  ? Math.max(0, Math.min(100, Math.round(scrollCompletionPercent)))
+                  : null,
+              view_started_at: viewStartedAt ? new Date(viewStartedAt) : null,
+              view_completed_at: viewCompletedAt ? new Date(viewCompletedAt) : null,
+              accept_clicked_at: acceptClickedAt ? new Date(acceptClickedAt) : new Date(),
+            })
+            .select("*")
+            .single();
+  
+          if (acceptanceError || !acceptanceRow) {
+            throw new Error(acceptanceError?.message || "Failed to create TD onboarding acceptance");
+          }
+  
+          if (definition.mandatoryClauses.length) {
+            const { error: clauseError } = await supabase
+              .from("td_onboarding_clause_acknowledgements")
+              .insert(
+                definition.mandatoryClauses
+                  .filter((clause) => acceptedClauseKeySet.has(clause.key))
+                  .map((clause) => ({
+                    acceptance_id: acceptanceRow.id,
+                    clause_key: clause.key,
+                    clause_label: clause.label,
+                  }))
+              );
+  
+            if (clauseError) {
+              throw new Error(clauseError.message);
+            }
+          }
+  
+          const { error: eventError } = await supabase
+            .from("td_onboarding_acceptance_events")
+            .insert([
+              {
+                acceptance_id: acceptanceRow.id,
+                application_id: applicationId,
+                user_id: userId,
+                document_step: docStep,
+                event_type: "accepted",
+                payload: {
+                  clauses: definition.mandatoryClauses.filter((clause) => acceptedClauseKeySet.has(clause.key)).map((clause) => clause.key),
+                  acceptedAt: new Date().toISOString(),
+                },
+              },
+            ]);
+  
+          if (eventError) {
+            throw new Error(eventError.message);
+          }
+  
+          documentsStatus[String(docStep)] = "approved";
+          if (docStep < 7 && documentsStatus[String(docStep + 1)] !== "approved") {
+            documentsStatus[String(docStep + 1)] = "pending_upload";
+          }
+  
+          const allApproved = ["1", "2", "3", "4", "5", "6", "7"].every((step) => String(documentsStatus[step] || "") === "approved");
+          const { error: updateError } = await supabase
+            .from("td_applications")
+            .update({
+              documents_status: documentsStatus,
+              document_submission_step: docStep < 7 ? docStep + 1 : 7,
+              onboarding_completed_at: allApproved ? new Date() : null,
+              updated_at: new Date(),
+            })
+            .eq("id", applicationId);
+  
+          if (updateError) {
+            throw new Error(updateError.message);
+          }
         }
 
         const updatedApplications = await getTdApplicationsByQuery({ userId });
@@ -25558,45 +25832,93 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         const buffer = Buffer.from(fileData, "base64");
         const sanitizedName = String(fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
-        const safeFileName = `td-documents/${userId}/td-certified-id-${applicationId}-${Date.now()}-${sanitizedName}`;
-
-        await ensurePrivateBucket(supabase, "tutor-documents");
-        const { error: uploadError } = await supabase.storage
-          .from("tutor-documents")
-          .upload(safeFileName, buffer, {
-            contentType: fileType || undefined,
-            upsert: false,
-          });
-
-        if (uploadError) {
-          return res.status(500).json({ message: uploadError.message });
-        }
-
-        const urlData = { publicUrl: confidentialReference("tutor-documents", safeFileName) };
-        if (!urlData?.publicUrl) {
-          return res.status(500).json({ message: "Upload succeeded but file URL could not be generated." });
-        }
-
         documentsStatus["7"] = "pending_review";
+        let publicUrl: string;
 
-        const { error: updateError } = await supabase
-          .from("td_applications")
-          .update({
-            doc_7_submission_url: urlData.publicUrl,
-            doc_7_submission_uploaded_at: new Date(),
-            doc_7_submission_reviewed_at: null,
-            doc_7_submission_reviewed_by: null,
-            doc_7_submission_rejection_reason: null,
-            document_submission_step: 7,
-            documents_status: documentsStatus,
-            onboarding_completed_at: null,
-            updated_at: new Date(),
-          })
-          .eq("id", applicationId)
-          .eq("user_id", userId);
+        if (isEmergencyDbMode()) {
+          const encryptionKey = String(process.env.EMERGENCY_DOCUMENT_ENCRYPTION_KEY || "");
+          const encrypted = createEmergencyFileBundle(buffer, encryptionKey);
+          publicUrl = `/api/coo/td-applications/${encodeURIComponent(String(applicationId))}/identification-file`;
+          const client = await pool.connect();
+          try {
+            await client.query("BEGIN");
+            await client.query(
+              `INSERT INTO private.emergency_td_onboarding_files (
+                 application_id, user_id, doc_step, original_file_name, mime_type,
+                 byte_size, sha256, ciphertext, iv, auth_tag
+               ) VALUES ($1,$2,7,$3,$4,$5,$6,$7,$8,$9)`,
+              [
+                applicationId,
+                userId,
+                sanitizedName,
+                String(fileType || "application/octet-stream"),
+                buffer.byteLength,
+                encrypted.sha256,
+                encrypted.ciphertext,
+                encrypted.iv,
+                encrypted.authTag,
+              ],
+            );
+            const updateResult = await client.query(
+              `UPDATE public.td_applications
+                  SET doc_7_submission_url = $3,
+                      doc_7_submission_uploaded_at = NOW(),
+                      doc_7_submission_reviewed_at = NULL,
+                      doc_7_submission_reviewed_by = NULL,
+                      doc_7_submission_rejection_reason = NULL,
+                      document_submission_step = 7,
+                      documents_status = $4::jsonb,
+                      onboarding_completed_at = NULL,
+                      updated_at = NOW()
+                WHERE id::text = $1::text AND user_id::text = $2::text`,
+              [applicationId, userId, publicUrl, JSON.stringify(documentsStatus)],
+            );
+            if (!updateResult.rowCount) throw new Error("TD application could not be updated.");
+            await client.query("COMMIT");
+          } catch (error) {
+            await client.query("ROLLBACK").catch(() => undefined);
+            throw error;
+          } finally {
+            client.release();
+          }
+        } else {
+          const safeFileName = `td-documents/${userId}/td-certified-id-${applicationId}-${Date.now()}-${sanitizedName}`;
+          await ensurePrivateBucket(supabase, "tutor-documents");
+          const { error: uploadError } = await supabase.storage
+            .from("tutor-documents")
+            .upload(safeFileName, buffer, {
+              contentType: fileType || undefined,
+              upsert: false,
+            });
 
-        if (updateError) {
-          throw new Error(updateError.message);
+          if (uploadError) {
+            return res.status(500).json({ message: uploadError.message });
+          }
+
+          const urlData = { publicUrl: confidentialReference("tutor-documents", safeFileName) };
+          if (!urlData?.publicUrl) {
+            return res.status(500).json({ message: "Upload succeeded but file URL could not be generated." });
+          }
+          publicUrl = urlData.publicUrl;
+          const { error: updateError } = await supabase
+            .from("td_applications")
+            .update({
+              doc_7_submission_url: publicUrl,
+              doc_7_submission_uploaded_at: new Date(),
+              doc_7_submission_reviewed_at: null,
+              doc_7_submission_reviewed_by: null,
+              doc_7_submission_rejection_reason: null,
+              document_submission_step: 7,
+              documents_status: documentsStatus,
+              onboarding_completed_at: null,
+              updated_at: new Date(),
+            })
+            .eq("id", applicationId)
+            .eq("user_id", userId);
+
+          if (updateError) {
+            throw new Error(updateError.message);
+          }
         }
 
         const refreshedApplications = await getTdApplicationsByQuery({ userId });
@@ -25604,7 +25926,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           refreshedApplications.find((entry: any) => entry.id === applicationId) ||
           selectCanonicalTdApplication(refreshedApplications);
 
-        res.json({ success: true, application: refreshedApplication, publicUrl: urlData.publicUrl });
+        res.json({ success: true, application: refreshedApplication, publicUrl });
       } catch (error) {
         console.error("Error uploading TD onboarding identification:", error);
         if (
@@ -25616,6 +25938,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.status(500).json({ message: error instanceof Error ? error.message : "Failed to upload certified identification copy" });
       }
     }
+  );
+
+  app.get(
+    "/api/coo/td-applications/:id/identification-file",
+    isAuthenticated,
+    requireRole(["coo", "td"]),
+    async (req: Request, res: Response) => {
+      try {
+        if (!isEmergencyDbMode()) {
+          return res.status(404).json({ message: "Encrypted emergency document not found." });
+        }
+        const applicationId = String(req.params.id || "");
+        const viewer = (req as any).dbUser;
+        const result = await pool.query(
+          `SELECT f.original_file_name, f.mime_type, f.ciphertext, f.iv, f.auth_tag,
+                  a.user_id AS application_user_id
+             FROM private.emergency_td_onboarding_files f
+             JOIN public.td_applications a ON a.id::text = f.application_id::text
+            WHERE f.application_id::text = $1::text
+              AND f.doc_step = 7
+            ORDER BY f.created_at DESC
+            LIMIT 1`,
+          [applicationId],
+        );
+        const row = result.rows[0];
+        if (!row) return res.status(404).json({ message: "TD identification file not found." });
+        if (String(viewer?.role || "") === "td" && String(row.application_user_id) !== String(viewer.id)) {
+          return res.status(403).json({ message: "You cannot access this TD identification file." });
+        }
+        const plaintext = decryptEmergencyFileBundle(
+          {
+            ciphertext: row.ciphertext,
+            iv: row.iv,
+            authTag: row.auth_tag,
+          },
+          String(process.env.EMERGENCY_DOCUMENT_ENCRYPTION_KEY || ""),
+        );
+        const safeName = String(row.original_file_name || "td-identification")
+          .replace(/[^a-zA-Z0-9._-]/g, "_");
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Content-Type", String(row.mime_type || "application/octet-stream"));
+        res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
+        return res.status(200).send(plaintext);
+      } catch (error) {
+        console.error("Error loading encrypted TD identification file:", error);
+        return res.status(500).json({ message: "Failed to load TD identification file." });
+      }
+    },
   );
 
   app.post(
@@ -25640,14 +26010,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(400).json({ message: "All TD onboarding steps must be approved before onboarding can be completed." });
         }
 
-        const { error } = await supabase
-          .from("td_applications")
-          .update({ onboarding_completed_at: new Date(), updated_at: new Date() })
-          .eq("id", applicationId)
-          .eq("user_id", userId);
-
-        if (error) {
-          throw new Error(error.message);
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.td_applications
+                SET onboarding_completed_at = NOW(), updated_at = NOW()
+              WHERE id::text = $1::text AND user_id::text = $2::text`,
+            [applicationId, userId],
+          );
+          if (!result.rowCount) {
+            throw new Error("TD application could not be updated.");
+          }
+        } else {
+          const { error } = await supabase
+            .from("td_applications")
+            .update({ onboarding_completed_at: new Date(), updated_at: new Date() })
+            .eq("id", applicationId)
+            .eq("user_id", userId);
+          if (error) {
+            throw new Error(error.message);
+          }
         }
 
         const assignedPods = await storage.getPodsByTD(userId);
