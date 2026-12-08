@@ -15,7 +15,7 @@ test("production DB authority locks the verified The Hub baseline", () => {
   assert.equal(result.authority.productionProjectRef, "yzcnavucvwgmulcxgxvw");
   assert.equal(result.authority.baseline.commit, "a8c1aab29b230ce523c0353cfcc4eb4b1ae07627");
   assert.equal(result.baselineCount, 15);
-  assert.equal(result.managedCount, 29);
+  assert.equal(result.managedCount, 30);
   assert.deepEqual(result.authority.previewOnlyMigrations?.map((migration) => migration.path), [
     "migrations/20261011_practicals_shared_video_benchmarks_v1.sql",
     "migrations/20261110_practicals_shared_video_benchmarks_v1_preview_compat.sql",
@@ -54,6 +54,7 @@ test("production DB authority locks the verified The Hub baseline", () => {
         "migrations/20261115144000_sandbox_diagnosis_bank_v2_activate.sql",
         "migrations/20261116110000_enforce_part3_understanding_rubric.sql",
         "migrations/20261202_resolve_scheduled_session_action_notifications.sql",
+        "migrations/2026-12-08_emergency_td_onboarding_files.sql",
     ],
   );
 });

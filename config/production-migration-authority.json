@@ -217,6 +217,11 @@
       "path": "migrations/20261202_resolve_scheduled_session_action_notifications.sql",
       "description": "Keep scheduled-session confirmation action alerts aligned with the current pending state and remove only obsolete confirmation alerts during status, schedule, or assignment changes; includes a scoped cleanup of stale matching alerts.",
       "risk": "destructive"
+    },
+    {
+      "path": "migrations/2026-12-08_emergency_td_onboarding_files.sql",
+      "description": "Add a private, encrypted Emergency Mode store for Territory Director identity-document uploads; applied and read-back verified in The Hub for the TD Emergency Mode release.",
+      "risk": "additive"
     }
   ],
   "previewOnlyMigrations": [
@@ -246,6 +251,9 @@
     ],
     "scheduled_session_notifications": [
       "migrations/20261202_resolve_scheduled_session_action_notifications.sql"
+    ],
+    "emergency_td_onboarding_files": [
+      "migrations/2026-12-08_emergency_td_onboarding_files.sql"
     ]
   }
 }
