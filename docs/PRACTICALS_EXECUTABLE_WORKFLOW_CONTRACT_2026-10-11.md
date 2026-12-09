@@ -1,5 +1,7 @@
 # Practicals — provisioned execution and live walkthrough acceptance contract
 
+> **Superseded for new attempts on 9 December 2026.** The approved redesign retires the three hidden, provisioned case examinations in favor of one integrated Service Readiness walkthrough. The current contract is in the Response Integrity-OS implementation source of truth. This document remains for historical implementation context and legacy submission review only.
+
 **Authority:** Founder, 11 October 2026. **Tracking:** #182, PR #180. **Release status:** not implemented/approved until every acceptance check is proven. This is an engineering and TD acceptance specification, not a claim that current code meets it.
 
 ## Definition

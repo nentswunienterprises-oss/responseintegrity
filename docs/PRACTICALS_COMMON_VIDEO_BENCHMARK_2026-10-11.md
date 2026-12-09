@@ -1,4 +1,6 @@
 # Practicals: common-case, video-observed operating examination
+
+> **Superseded for new attempts on 9 December 2026.** The current active assessment is one integrated Service Readiness walkthrough, defined in the Response Integrity-OS implementation source of truth. This file is retained as historical rationale and as reference for review of legacy submissions; its three-proof case-bank requirements are no longer current.
 Founder approved the governing principles on 11 October 2026: video as primary performance evidence, multiple comparable system-issued situations, real setup/tools, and uninterrupted recording. In the subsequent clarification, **doing plus walking through the actual RI-OS flow** became a mandatory release condition. Every case must persist actual isolated operations using the same drill/evidence contracts as Sandbox; spoken explanation alone is insufficient. The current three cases per Practical remain provisional, subject to actual complete demonstrations and TD review. Proposed minute bands are calibration hypotheses only, not pass/fail limits. Not live qualification authority until governed release and authenticated proof. See [executable contract](PRACTICALS_EXECUTABLE_WORKFLOW_CONTRACT_2026-10-11.md).
 
 ## What is being assessed
