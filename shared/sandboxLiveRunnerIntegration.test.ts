@@ -121,10 +121,10 @@ test("legacy high-stability checkpoint is a public High label with explicit conf
 
 test("selected topic is authoritative for the Sandbox drill and cannot be silently replaced by student-wide Clarity", () => {
   assert.match(topicMapSource, /mode=training&topic=\$\{topicParam\}&phase=\$\{phaseParam\}/);
-  assert.match(sandboxRunnerSource, /&topic=\$\{encodeURIComponent\(routeTopic\)\}/);
+  assert.match(sandboxRunnerSource, /tutorAssignmentId, studentId, topic: routeTopic/);
   assert.match(sandboxAuthoritySource, /selectSandboxTopicTrajectory\(\{/);
   assert.match(sandboxAuthoritySource, /resolveSandboxTopicSeed\(student\.rows\[0\]\?\.concept_mastery, input\.topic\)/);
-  assert.match(sandboxAuthoritySource, /sandboxTopicKey\(input\.topic\) !== sandboxTopicKey\(bundle\.trajectory\.active_topic_key\)/);
+  assert.match(sandboxAuthoritySource, /topicKey !== sandboxTopicKey\(bundle\.trajectory\.active_topic_key\)/);
   assert.match(sandboxAuthoritySource, /canonical_topic_states/);
   assert.match(sandboxAuthoritySource, /specialist_topic_states/);
   assert.match(sandboxAuthoritySource, /AND topic_key = \$2/);
@@ -475,14 +475,14 @@ test("Sandbox evidence exceptions never force a hidden behavior guess", () => {
 test("Sandbox rep submission swaps to the authoritative next form without replaying the old rep", () => {
   assert.match(
     sandboxEnvironmentSource,
-    /const nextEnvironment = await prepareSandboxEnvironment\([\s\S]*nextEnvironment,/,
+    /await withSandboxRepTransaction\([\s\S]*nextEnvironment = await prepareSandboxEnvironment\([\s\S]*nextEnvironment,/,
   );
   assert.match(
     sandboxRunnerSource,
     /queryClient\.setQueryData<EnvironmentForm>\([\s\S]*environmentQueryKey,[\s\S]*result\.nextEnvironment/,
   );
 
-  const successStart = sandboxRunnerSource.indexOf("onSuccess: async (result) => {", sandboxRunnerSource.indexOf("const submitRep = useMutation"));
+  const successStart = sandboxRunnerSource.indexOf("onSuccess: async (result, attempt) => {", sandboxRunnerSource.indexOf("const submitRep = useMutation"));
   const successEnd = sandboxRunnerSource.indexOf("    },\n  });", successStart);
   const successSource = sandboxRunnerSource.slice(successStart, successEnd);
   assert.ok(
@@ -490,6 +490,13 @@ test("Sandbox rep submission swaps to the authoritative next form without replay
       successSource.indexOf("setRepStarted(false)"),
     "The next authoritative form must enter the cache before the completed rep UI resets.",
   );
+});
+
+test("Sandbox conflict recovery uses a resume-only read and binds observations to the current form", () => {
+  assert.match(sandboxRunnerSource, /params.set\("resumeOnly", "1"\)/);
+  assert.match(sandboxRunnerSource, /observationFormId === form.eventFormId/);
+  assert.match(sandboxRunnerSource, /setSelections\(\{\}\);[\s\S]*?\[form\?\.eventFormId, form\?\.turnFormId\]/);
+  assert.match(sandboxEnvironmentSource, /if \(!input.resumeOnly\) \{[\s\S]*?await selectSandboxTopicTrajectory/);
 });
 
 test("completed Sandbox training uses the live Response Snapshot completion contract", () => {
@@ -510,7 +517,7 @@ test("completed Sandbox training uses the live Response Snapshot completion cont
   assert.match(sandboxRunnerSource, /searchParams\.get\("sandboxSession"\)/);
   assert.match(
     sandboxRunnerSource,
-    /requestedSandboxSessionNumber[\s\S]*sessionNumber=/,
+    /params\.set\("sessionNumber", String\(requestedSandboxSessionNumber\)\)/,
   );
   assert.match(sandboxRouteSource, /requestedSessionNumber/);
   assert.match(sandboxRouteSource, /req\.query\.sessionNumber/);
@@ -561,7 +568,7 @@ test("Sandbox completion is bound to the exact confirmed scheduled lesson", () =
   assert.match(sandboxRunnerSource, /searchParams\.get\("scheduledSessionId"\)/);
   assert.match(
     sandboxRunnerSource,
-    /scheduledSessionId \? `&scheduledSessionId=\$\{encodeURIComponent\(scheduledSessionId\)\}`/,
+    /params\.set\("scheduledSessionId", scheduledSessionId\)/,
   );
   assert.match(sandboxRunnerSource, /\.\.\.\(scheduledSessionId \? \{ scheduledSessionId \} : \{\}\)/);
   assert.match(sandboxRouteSource, /req\.query\.scheduledSessionId/);
@@ -810,7 +817,7 @@ test("Sandbox filters retired fictional incidents only when preparing a new rep"
     "Retired incidents must be rejected before producing a new student response.");
   assert.doesNotMatch(loader, /DELETE FROM|UPDATE public\.specialist_sandbox_rep_events/,
     "Authoring policy must not alter any previously recorded V1 rep.");
-  assert.match(sandboxAuthoritySource, /v1-retired-fictional-exceptions-v1/,
+  assert.match(sandboxAuthoritySource, /resolveSandboxRepPrescription\(\{[\s\S]*outcomes: privateOutcomes/,
     "Stale, pre-correction V1 forms must be invalidated.");
   // Learner identity and booking authority remain unchanged.
   assert.match(sandboxAuthoritySource, /assertSandboxAccess/);

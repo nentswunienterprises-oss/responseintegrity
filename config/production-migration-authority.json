@@ -222,6 +222,11 @@
       "path": "migrations/2026-12-08_emergency_td_onboarding_files.sql",
       "description": "Add a private, encrypted Emergency Mode store for Territory Director identity-document uploads; applied and read-back verified in The Hub for the TD Emergency Mode release.",
       "risk": "additive"
+    },
+    {
+      "path": "migrations/20261209083000_sandbox_rep_prescriptions.sql",
+      "description": "Create private, server-owned Sandbox rep prescriptions and submission receipts. Existing evidence and sessions are preserved.",
+      "risk": "additive"
     }
   ],
   "previewOnlyMigrations": [
@@ -254,6 +259,9 @@
     ],
     "emergency_td_onboarding_files": [
       "migrations/2026-12-08_emergency_td_onboarding_files.sql"
+    ],
+    "sandbox_rep_prescriptions": [
+      "migrations/20261209083000_sandbox_rep_prescriptions.sql"
     ]
   }
 }

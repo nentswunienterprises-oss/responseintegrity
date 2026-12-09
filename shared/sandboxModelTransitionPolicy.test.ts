@@ -52,7 +52,7 @@ test("V1 pending rep is reissued without fictional incidents, and only the curre
   const migration = readFileSync(new URL("../docs/migration-proposals/20261014122500_sandbox_v1_v2_boundary_transition.sql",import.meta.url),"utf8");
   assert.ok(runner.includes("isAuthoredSandboxOutcomeEligible"));
   assert.ok(runner.includes("deriveSandboxSameTopicSnapshotBefore"));
-  assert.ok(runner.includes("v1-retired-fictional-exceptions-v1"));
+  assert.ok(runner.includes("resolveSandboxRepPrescription"));
   assert.ok(runner.includes("activateApprovedSandboxModelTransition"));
   assert.ok(transition.includes("SELECT to_regclass($1)"));
   assert.ok(transition.includes("sandbox-complete:"));

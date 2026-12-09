@@ -82,9 +82,8 @@ export async function activateApprovedSandboxModelTransition(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    // Serialize behind normal Session N finalization. That finalizer currently
-    // writes some records outside its own transaction; DO NOT inspect them
-    // until its advisory lock has been released.
+    // Retain compatibility with legacy finalizers during rollout. The row
+    // lock below coordinates with the transactional Sandbox rep finalizer.
     await client.query(
       "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
       ["sandbox-complete:" + input.id + ":" + boundary],

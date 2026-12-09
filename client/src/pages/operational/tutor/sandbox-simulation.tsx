@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -9,7 +9,7 @@ import {
   History,
   ShieldCheck,
 } from "lucide-react";
-import { apiRequest } from "@/lib/queryClient";
+import { ApiRequestError, apiRequest } from "@/lib/queryClient";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -291,8 +291,8 @@ type RepResult = {
     parentId: string;
     enrollmentId: string | null;
   };
-  nextEnvironment: EnvironmentForm;
-  readiness: Readiness;
+  nextEnvironment: EnvironmentForm | null;
+  replayed: boolean;
 };
 
 type DiagnosisResult = {
@@ -397,6 +397,8 @@ export default function SpecialistSandboxSimulation({
   const [selections, setSelections] = useState<Record<string, Selection>>({});
   const [interventionEvent, setInterventionEvent] = useState<InterventionEvent>("none");
   const [lastResult, setLastResult] = useState<RepResult | null>(null);
+  const [observationFormId, setObservationFormId] = useState<string>();
+  const [repNotice, setRepNotice] = useState<string>();
   const [diagnosisSelections, setDiagnosisSelections] = useState<Record<string, string>>({});
   const [diagnosisSupportEvent, setDiagnosisSupportEvent] =
     useState<DiagnosisSupportEvent>("none");
@@ -471,7 +473,6 @@ export default function SpecialistSandboxSimulation({
     setInheritedRescueSignal(null);
     setDiagnosisSelections({});
     setDiagnosisSupportEvent("none");
-    setLastResult(null);
     setLastDiagnosisResult(null);
     setRepStarted(false);
     setSupportPickerOpen(false);
@@ -487,21 +488,35 @@ export default function SpecialistSandboxSimulation({
     routeTopic,
   ] as const;
 
+  const runnerContext = JSON.stringify(environmentQueryKey);
+  const currentRunnerContext = useRef(runnerContext);
+  useEffect(() => {
+    currentRunnerContext.current = runnerContext;
+    setRepNotice(undefined);
+    setLastResult(null);
+  }, [runnerContext]);
+
+  const fetchEnvironment = async (resumeOnly = false): Promise<EnvironmentForm> => {
+    const params = new URLSearchParams({
+      tutorAssignmentId, studentId, topic: routeTopic,
+    });
+    if (requestedSandboxSessionNumber) params.set("sessionNumber", String(requestedSandboxSessionNumber));
+    if (scheduledSessionId) params.set("scheduledSessionId", scheduledSessionId);
+    if (resumeOnly) params.set("resumeOnly", "1");
+    const response = await apiRequest("GET", `/api/tutor/sandbox-environment?${params}`);
+    return response.json();
+  };
+  const refreshCurrentEnvironment = async () => {
+    await queryClient.cancelQueries({ queryKey: environmentQueryKey, exact: true });
+    const current = await fetchEnvironment(true);
+    queryClient.setQueryData<EnvironmentForm>(environmentQueryKey, current);
+  };
   const environmentQuery = useQuery<EnvironmentForm>({
     queryKey: environmentQueryKey,
     enabled: Boolean(tutorAssignmentId && studentId && inSandbox),
     retry: false,
     staleTime: 0,
-    queryFn: async () => {
-      const requestedSessionQuery = requestedSandboxSessionNumber
-        ? `&sessionNumber=${encodeURIComponent(String(requestedSandboxSessionNumber))}`
-        : "";
-      const response = await apiRequest(
-        "GET",
-        `/api/tutor/sandbox-environment?tutorAssignmentId=${encodeURIComponent(tutorAssignmentId)}&studentId=${encodeURIComponent(studentId)}${requestedSessionQuery}${scheduledSessionId ? `&scheduledSessionId=${encodeURIComponent(scheduledSessionId)}` : ""}&topic=${encodeURIComponent(routeTopic)}`,
-      );
-      return response.json();
-    },
+    queryFn: () => fetchEnvironment(),
   });
 
   const historyQuery = useQuery<HistoryData>({
@@ -521,6 +536,12 @@ export default function SpecialistSandboxSimulation({
   const rep = form?.status === "rep_ready" ? form.rep : undefined;
 
   useEffect(() => {
+    setObservationFormId(form?.eventFormId);
+    setSelections({});
+    setInterventionEvent("none");
+    setPrerequisiteSentinel(null);
+    setPrerequisiteProbeStarted(false);
+    setInheritedRescueSignal(null);
     setRepStarted(false);
     setSupportPickerOpen(false);
     setShowEvidenceExceptions(false);
@@ -541,7 +562,7 @@ export default function SpecialistSandboxSimulation({
   const requiresInheritedRescueSignal = Boolean(rep?.inheritedRescueSignal);
 
   const allComplete =
-    Boolean(rep) &&
+    Boolean(rep && form?.eventFormId && observationFormId === form.eventFormId) &&
     completedObservationCount === (rep?.fields.length || 0) &&
     (rep?.fields.length || 0) > 0 &&
     (!requiresPrerequisiteSentinel || (prerequisiteProbeStarted && Boolean(prerequisiteSentinel))) &&
@@ -662,9 +683,11 @@ export default function SpecialistSandboxSimulation({
   });
 
   const submitRep = useMutation({
-    mutationFn: async () => {
+    onMutate: () => setRepNotice(undefined),
+    mutationFn: async (attempt: { formId?: string; context: string }) => {
       if (
         !form ||
+        attempt.formId !== form.eventFormId ||
         form.status !== "rep_ready" ||
         !rep ||
         !form.eventFormId ||
@@ -708,12 +731,37 @@ export default function SpecialistSandboxSimulation({
       );
       return response.json() as Promise<RepResult>;
     },
-    onSuccess: async (result) => {
-      queryClient.setQueryData<EnvironmentForm>(
-        environmentQueryKey,
-        result.nextEnvironment,
-      );
+    onError: async (error, attempt) => {
+      if (!(error instanceof ApiRequestError) || error.status !== 409 ||
+          attempt.context !== currentRunnerContext.current) return;
+      setObservationFormId(current => current === attempt.formId ? undefined : current);
+      let notice = "The runner was refreshed. Review the current lesson before recording more evidence.";
+      try {
+        await refreshCurrentEnvironment();
+      } catch {
+        notice = "Reopen the lesson from Sessions to check its current state.";
+      }
+      if (attempt.context === currentRunnerContext.current) setRepNotice(notice);
+    },
+    onSuccess: async (result, attempt) => {
+      if (attempt.context !== currentRunnerContext.current) return;
+      await queryClient.cancelQueries({ queryKey: environmentQueryKey, exact: true });
+      if (attempt.context !== currentRunnerContext.current) return;
+      if (result.nextEnvironment) {
+        queryClient.setQueryData<EnvironmentForm>(environmentQueryKey, result.nextEnvironment);
+      }
       setLastResult(result);
+      if (result.replayed) setRepNotice("Your rep was already recorded.");
+      if (!result.nextEnvironment) {
+        let notice = "Your rep was recorded.";
+        try {
+          await refreshCurrentEnvironment();
+        } catch {
+          notice = "Your rep was recorded. Reopen the lesson from Sessions to continue.";
+        }
+        if (attempt.context !== currentRunnerContext.current) return;
+        setRepNotice(notice);
+      }
       setSelections({});
       setInterventionEvent("none");
       setPrerequisiteSentinel(null);
@@ -723,9 +771,6 @@ export default function SpecialistSandboxSimulation({
       setSupportPickerOpen(false);
       setShowEvidenceExceptions(false);
       await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: ["sandbox-environment", tutorAssignmentId, studentId],
-        }),
         queryClient.invalidateQueries({
           queryKey: ["sandbox-environment-history", tutorAssignmentId, studentId],
         }),
@@ -737,6 +782,8 @@ export default function SpecialistSandboxSimulation({
       ]);
     },
   });
+
+  const confirmRep = () => submitRep.mutate({ formId: form?.eventFormId, context: runnerContext });
 
   if (requiresPodData && podQuery.isLoading) {
     return (
@@ -816,9 +863,9 @@ export default function SpecialistSandboxSimulation({
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
             <AlertDescription>
-              {environmentQuery.error instanceof Error
+              {repNotice ?? (environmentQuery.error instanceof Error
                 ? environmentQuery.error.message
-                : "The stateful Sandbox environment is not available yet."}
+                : "The stateful Sandbox environment is not available yet.")}
             </AlertDescription>
           </Alert>
         </div>
@@ -1170,8 +1217,7 @@ export default function SpecialistSandboxSimulation({
           </Alert>
         ) : rep ? (
           <>
-
-
+            {repNotice && <p className="mb-4 text-sm" role="status">{repNotice}</p>}
             {!repStarted ? (
               <div className="mb-5 rounded-2xl border border-primary/20 bg-background p-5 shadow-sm">
                 <LiveRepStage stage="ready" sandbox />
@@ -1406,7 +1452,7 @@ export default function SpecialistSandboxSimulation({
                 <div className="mt-6 flex justify-end">
                   <Button
                     disabled={!allComplete || submitRep.isPending}
-                    onClick={() => submitRep.mutate()}
+                    onClick={confirmRep}
                   >
                     {submitRep.isPending
                       ? "Recording rep evidence..."
@@ -1416,7 +1462,7 @@ export default function SpecialistSandboxSimulation({
                   </Button>
                 </div>
 
-                {submitRep.error && (
+                {submitRep.error && !repNotice && (
                   <Alert variant="destructive">
                     <AlertCircle className="h-4 w-4" />
                     <AlertDescription>
@@ -1894,6 +1940,7 @@ export default function SpecialistSandboxSimulation({
           </Card>
         ) : rep ? (
           <>
+            {repNotice && <p className="mb-4 text-sm" role="status">{repNotice}</p>}
             <Card>
               <CardHeader>
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2069,12 +2116,12 @@ export default function SpecialistSandboxSimulation({
             <Button
               className="w-full"
               disabled={!allComplete || submitRep.isPending}
-              onClick={() => submitRep.mutate()}
+              onClick={confirmRep}
             >
               {submitRep.isPending ? "Recording rep evidence..." : "Record rep and continue"}
             </Button>
 
-            {submitRep.error && (
+            {submitRep.error && !repNotice && (
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />
                 <AlertDescription>
