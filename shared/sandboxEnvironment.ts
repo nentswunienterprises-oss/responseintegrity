@@ -1,4 +1,4 @@
-import { hasSandboxDevelopmentPlan, sandboxDevelopmentCandidates, sandboxDevelopmentLessons, sandboxDevelopmentDraw } from "./sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1_BANK, hasSandboxDevelopmentPlan, sandboxDevelopmentCandidates, sandboxDevelopmentLessons, sandboxDevelopmentDraw } from "./sandboxDevelopmentPlan";
 import { PHASES, type TopicPhase, type TopicStability } from "./topicConditioningEngine";
 import { normalizeCapabilityProgressionState, type CapabilityStability, type ProgressionAuthority } from "./capabilityProgressionAuthority";
 import {
@@ -15,6 +15,7 @@ import {
   TRAINING_INHERITED_RESCUE_SIGNAL_FIELD,
   TRAINING_INTERVENTION_FIELD,
   TRAINING_PREREQUISITE_SENTINEL_FIELD,
+  getTrainingPrerequisiteSentinelDefinition,
   trainingEvidenceStatusKey,
   type TrainingEvidenceStatus,
   type TrainingInheritedRescueSignal,
@@ -33,6 +34,7 @@ import {
   type ResponseEvidenceClass,
   type ResponseEvidenceDimensionState,
 } from "./responseEvidenceModel";
+import { sandboxTrainingOpportunityKey } from "./sandboxQualificationPolicy";
 import type { TrainingDimensionId } from "./trainingEvidenceContract";
 import { isSandboxBehaviorTransitionPlausible, sandboxBehaviorObservableSignatureMultiplier, sandboxBehaviorProfileMultiplier, sandboxBehaviorTransitionMultiplier } from "./sandboxBehaviorProfiles";
 import { renderSandboxBehaviorNarrativeV2 } from "./sandboxBehaviorNarrativesV2";
@@ -116,6 +118,12 @@ export type SandboxOutcomeSelectionContext = {
   behaviorModelVersion?: 1 | 2;
   developmentTopicKey?: string;
   developmentRepIndex?: number;
+  /** Server-owned targets expose authored evidence opportunities; they never
+   * change observation grading or progression authority. */
+  developmentCoverageTarget?: "prerequisite";
+  developmentBankKey?: string;
+  developmentBankVersion?: number;
+  seenPrerequisiteOpportunityKeys?: string[];
 };
 
 export type SandboxSubmittedObservation = {
@@ -631,6 +639,30 @@ const matchesContinuity = (
   return true;
 };
 
+function hasAuthoredPrerequisiteTrigger(definition: SandboxOutcomeDefinition): boolean {
+  if (!definition.canonicalPrerequisiteSentinel ||
+      !getTrainingPrerequisiteSentinelDefinition(definition.phase)) return false;
+  const schema = getDrillSchemaDefinition("training", definition.phase);
+  const set = schema.sets.find((candidate) => candidate.setId === definition.setId);
+  if (!set || set.modelingOnly) return false;
+  const repIndex = definition.repNumber - 1;
+  return getFieldDefinitionsForRep(set, repIndex).some((field) => {
+    const canonical = definition.canonicalObservations[field.fieldKey];
+    if (!canonical?.optionId) return false;
+    const resolved = resolveEvidenceSelection({
+      mode: "training", phase: definition.phase, setId: definition.setId,
+      repIndex, fieldKey: field.fieldKey, optionId: canonical.optionId,
+      schemaVersion: schema.schemaVersion,
+    });
+    return Boolean(resolved && trainingRawObservationRequiresPrerequisiteSentinel({
+      phase: definition.phase,
+      fieldKey: field.fieldKey,
+      rawOption: resolved.field.optionLabels?.[resolved.optionIndex] || "",
+      explicitStatus: canonical.evidenceStatus,
+    }));
+  });
+}
+
 export function selectSandboxOutcome(input: {
   seed: string;
   outcomes: SandboxOutcomeDefinition[];
@@ -704,6 +736,38 @@ export function selectSandboxOutcome(input: {
     if (input.context.behaviorModelVersion !== 2 || !input.context.developmentTopicKey ||
         !Number.isInteger(input.context.developmentRepIndex) || input.context.developmentRepIndex! < 0) {
       throw new Error("Sandbox development plan requires versioned, owned lesson context.");
+    }
+    const targetsPrerequisite = input.context.developmentCoverageTarget === "prerequisite" &&
+      input.context.behaviorModelVersion === 2 &&
+      input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
+      input.context.developmentBankVersion === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankVersion &&
+      getTrainingPrerequisiteSentinelDefinition(input.context.prescribedPhase) !== null;
+    if (targetsPrerequisite) {
+      const seen = new Set(input.context.seenPrerequisiteOpportunityKeys || []);
+      const eligible = plausible.filter((item) => {
+        if (!hasAuthoredPrerequisiteTrigger(item)) return false;
+        const opportunityKey = sandboxTrainingOpportunityKey({
+          bankKey: input.context.developmentBankKey!,
+          bankVersion: input.context.developmentBankVersion!,
+          phase: item.phase,
+          setId: item.setId,
+          repNumber: item.repNumber,
+          outcomeKey: item.key,
+          outcomeVersion: item.version,
+        });
+        return !seen.has(opportunityKey);
+      });
+      if (eligible.length) {
+        // The private bank already authored both the breakdown and its separate
+        // prerequisite response. Select an unseen authored opportunity when
+        // coverage needs it; the Specialist still earns credit only through
+        // the normal observation and evidence checks.
+        const score = (item: SandboxOutcomeDefinition) => -Math.log(sandboxDevelopmentDraw([
+          "sandbox-coverage-prerequisite-v1", input.seed,
+          input.context.sequenceNumber, item.key, item.version,
+        ].join(":"))) / Math.max(0.05, item.weight);
+        return [...eligible].sort((a, b) => score(a) - score(b) || a.key.localeCompare(b.key))[0];
+      }
     }
     const planned = sandboxDevelopmentCandidates({
       seed: input.seed, candidates: plausible, phase: input.context.prescribedPhase,

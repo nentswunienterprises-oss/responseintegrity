@@ -7,6 +7,7 @@ import { resolveSandboxBehaviorProfile, sandboxBehaviorObservableSignatureMultip
 import type { SandboxTrajectoryClass } from "@shared/sandboxEnvironment";
 import type { TopicPhase } from "@shared/topicConditioningEngine";
 import type { SandboxQualificationEvidence as Event } from "@shared/sandboxQualificationPolicy";
+import { sandboxTrainingOpportunityKey } from "@shared/sandboxQualificationPolicy";
 import { DIAGNOSIS_OBSERVATION_MATRIX, type DiagnosisDimensionId } from "@shared/diagnosisObservationMatrix";
 import { SANDBOX_NATIVE_DRILL_PAYLOAD_SQL } from "./sandboxNativeDrillPayload";
 
@@ -241,7 +242,11 @@ export async function loadSandboxQualificationEvidence(
    r.truth_outcome_ref===r.outcome_ref&&Number(r.truth_bank_version)===Number(r.bank_version);
   const observed=!!String(r.student_behavior||"").trim();
   const valid=truth&&observed&&!!planKeys(String(r.phase),Number(r.bank_version))?.includes(String(r.set_id)+"::"+String(r.rep_number));
-  item.opportunityKey=[r.bank_key,r.bank_version,r.phase,r.set_id,r.rep_number,r.outcome_key,r.outcome_version].join(":");
+  item.opportunityKey=sandboxTrainingOpportunityKey({
+   bankKey:String(r.bank_key),bankVersion:Number(r.bank_version),phase:String(r.phase),
+   setId:String(r.set_id),repNumber:Number(r.rep_number),
+   outcomeKey:String(r.outcome_key),outcomeVersion:Number(r.outcome_version),
+  });
   item.observed=observed;item.canonicalPresent=truth;item.technicallyValid=valid;item.complete=valid;
   item.conditionKept=r.condition_kept===true;item.observationExact=r.observation_exact===true;
   item.evidenceExact=r.evidence_exact===true;item.authorityAligned=true;item.stateAligned=true;

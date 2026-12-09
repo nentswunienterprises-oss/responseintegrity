@@ -1,6 +1,6 @@
 # Response Integrity-OS Live Implementation Source of Truth
 
-Last updated: 2026-12-03
+Last updated: 2026-12-09
 Status: Canonical implementation spec
 
 ## Purpose
@@ -39,6 +39,8 @@ Founder-approved correction: Sandbox must deliberately provide the situations re
 The adaptive synthetic-student development plan is runtime-eligible for **stateful Sandbox environment bank V4 with behavior model V2**, in Preview and Production. A server-owned `sandbox-development-plan:v1` marker is persisted in private continuity history for every new eligible trajectory. Existing eligible V4 trajectories are migrated lazily on next use: attach the marker and seed the current topic/phase lesson count from completed session evaluations. This migration does not change trajectory identity, phase, stability, progression authority, seed, prior selections, observations, or evaluations. Earlier bank versions and behavior-model versions remain on their historical selection rules. A later bank version must receive its own explicit eligibility and acceptance before using this plan.
 
 New profile allocation reads unmet profile requirements from the persisted qualification ledger and balances new plans within that unmet set only for the isolated Capability Proof Preview acceptance Specialist. Assignment earns no coverage. The controlled Preview setup can add two fresh students, bringing its bounded roster from eight to ten; it reuses the ordinary owned provisioning and booking paths without resetting any earlier account or evidence. This profile-breadth targeting boundary does not restrict the accepted V4 development plan from Production.
+
+When V2 development coverage still lacks distinct prerequisite checks, each eligible Production V4 trajectory reads the persisted qualification status during rep planning. In Structured Execution, Controlled Discomfort, or Time Pressure Stability, the planner prefers an unseen, bank-authored rep whose recorded behavior can open the separate prerequisite check. It excludes opportunity identities already encountered across the Specialist's assigned Sandbox students, so repeating the same response cannot masquerade as distinct coverage. Clarity and earlier bank/model versions are unchanged. This targets exposure only: the runner still requires the qualifying breakdown observation and separate check; the Specialist's evidence is independently evaluated, and phase/state progression remains owned by the normal evaluator. If historical evidence is unavailable, coverage-directed selection is disabled and the normal V4 plan continues rather than guessing from incomplete coverage.
 
 The isolated account uses a versioned transaction-scoped provisioning lock with a five-second lock deadline. The database backend is pinned for the lock lifetime; the earlier session-lock protocol and Production provisioning remain unchanged outside this bounded rollout. Setup is exposed as authenticated, owner-restricted Preview forms and still writes only through the existing provisioning and booking handlers.
 
