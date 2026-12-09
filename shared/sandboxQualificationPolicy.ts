@@ -48,6 +48,14 @@ export type SandboxQualificationStatus={
   technicalBlockers:string[];materialErrorsSinceCoverage:number;pendingPlacements?:number;
   firstCoverageEventId:string|null;reason:string;
 };
+/** Stable identity shared by evidence projection and trajectory planning. */
+export function sandboxTrainingOpportunityKey(input:{
+ bankKey:string;bankVersion:number;phase:string;setId:string;repNumber:number;
+ outcomeKey:string;outcomeVersion:number;
+}):string{
+ return [input.bankKey,input.bankVersion,input.phase,input.setId,input.repNumber,
+  input.outcomeKey,input.outcomeVersion].join(":");
+}
 const phases=Object.keys(SANDBOX_QUALIFICATION_V2.phaseMinimums);
 const exact=(e:SandboxQualificationEvidence)=>e.technicallyValid&&e.complete&&
   e.canonicalPresent&&e.conditionKept&&e.observationExact&&e.evidenceExact&&

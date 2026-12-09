@@ -28,7 +28,7 @@ import {
   type TrainingInterventionEvent,
   type TrainingPrerequisiteSentinelResult,
 } from "@shared/trainingEvidenceCapture";
-import { evaluateSandboxQualification, SANDBOX_QUALIFICATION_V1 } from "@shared/sandboxQualificationPolicy";
+import { evaluateSandboxQualification, SANDBOX_QUALIFICATION_V1, sandboxTrainingOpportunityKey } from "@shared/sandboxQualificationPolicy";
 import { loadSandboxQualificationEvidence } from "./sandboxQualificationEvidence";
 import {
   compareSandboxTurn,
@@ -1775,6 +1775,37 @@ async function planNextRep(input: {
     tutorId: input.tutorId,
     bank: input.bank,
   });
+  const qualification = "qualification" in readiness ? readiness.qualification : null;
+  const prerequisiteRequirement = qualification?.coverageRequirements
+    .find((requirement: { key: string; met: boolean }) =>
+      requirement.key === "situation:prerequisite");
+  const targetPrerequisiteOpportunity = hasSandboxDevelopmentPlan(input.bundle.truth.continuity_tags) &&
+    isSandboxDevelopmentPlanEligible({
+      bankKey: input.bank.bankKey,
+      bankVersion: input.bank.bankVersion,
+      behaviorModelVersion: input.bundle.truth.behavior_model_version,
+    }) &&
+    phase !== "Clarity" &&
+    qualification?.sourceStatus === "available" &&
+    prerequisiteRequirement != null && !prerequisiteRequirement.met;
+  let seenPrerequisiteOpportunityKeys: string[] = [];
+  if (targetPrerequisiteOpportunity) {
+    const seen = await pool.query(
+      `SELECT DISTINCT trajectory.bank_key, trajectory.bank_version, r.phase, r.set_id, r.rep_number,
+              t.outcome_key, t.outcome_version
+         FROM public.specialist_sandbox_rep_events r
+         JOIN private.specialist_sandbox_rep_event_truth t ON t.event_id = r.id
+         JOIN public.specialist_sandbox_trajectories trajectory ON trajectory.id = r.trajectory_id
+        WHERE r.tutor_assignment_id = $1 AND r.tutor_id = $2
+          AND t.canonical_prerequisite_sentinel IS NOT NULL`,
+      [input.tutorAssignmentId, input.tutorId],
+    );
+    seenPrerequisiteOpportunityKeys = seen.rows.map((row) => sandboxTrainingOpportunityKey({
+      bankKey: String(row.bank_key), bankVersion: Number(row.bank_version),
+      phase: String(row.phase), setId: String(row.set_id), repNumber: Number(row.rep_number),
+      outcomeKey: String(row.outcome_key), outcomeVersion: Number(row.outcome_version),
+    }));
+  }
   const selected = selectSandboxOutcome({
     seed: input.bundle.truth.trajectory_seed,
     outcomes: privateOutcomes.map((item) => item.definition),
@@ -1788,6 +1819,10 @@ async function planNextRep(input: {
       previousTrajectoryClass: input.bundle.truth.previous_trajectory_class,
       behaviorModelVersion: input.bundle.truth.behavior_model_version,
       continuityTags: input.bundle.truth.continuity_tags,
+      developmentCoverageTarget: targetPrerequisiteOpportunity ? "prerequisite" : undefined,
+      developmentBankKey: input.bank.bankKey,
+      developmentBankVersion: input.bank.bankVersion,
+      seenPrerequisiteOpportunityKeys,
       developmentTopicKey: sandboxTopicKey(input.bundle.trajectory.active_topic_key),
       developmentRepIndex: completedInSession,
       earliestUnsupportedCapability:

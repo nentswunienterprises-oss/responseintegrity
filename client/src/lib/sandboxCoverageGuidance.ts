@@ -79,8 +79,8 @@ export function getSandboxCoverageGuidance(key: string, category: string, label:
         whatCounts: "A distinct completed opportunity with a recorded recovery response and valid linked evidence. The recovery must be observable in the saved record.",
       },
       prerequisite: {
-        whatToDo: "Complete a guided Sandbox rep that presents an earlier-layer prerequisite check. Record the student's response to that check and the support actually given.",
-        whatCounts: "A distinct completed opportunity with the prerequisite evidence captured and validated for the rep.",
+        whatToDo: "Continue an assigned Sandbox Training trajectory in Structured Execution, Controlled Discomfort, or Time Pressure Stability. While this requirement remains open, trajectory planning prioritizes an unseen authored rep that can present the separate check. When the runner flags it after the breakdown observation, carry out the check and record what the student actually does.",
+        whatCounts: "A distinct completed rep where the runner presents the separate prerequisite check and its result is captured accurately with the required evidence. The original breakdown alone does not count, and repeating the same authored opportunity does not add a second count.",
       },
       routing: {
         whatToDo: "Complete the prescribed Sandbox re-diagnosis or follow-up when the trajectory requires a route decision. Submit the probes and apply the system-directed result; do not choose or force the route yourself.",
