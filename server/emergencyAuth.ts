@@ -290,7 +290,7 @@ export async function createEmergencyParentAccount(
       `INSERT INTO auth.users (id, aud, role, email, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
        VALUES ($1::uuid, 'authenticated', 'authenticated', $2, NULL,
          jsonb_build_object('provider', 'emergency-db-session', 'providers', jsonb_build_array('emergency-db-session')),
-         jsonb_build_object('role', 'parent', 'name', $3), now(), now())`,
+         jsonb_build_object('role', 'parent', 'name', $3::text), now(), now())`,
       [userId, input.email, fullName],
     );
     await client.query(
@@ -347,7 +347,7 @@ export async function createEmergencyTdAccount(
        ) VALUES (
          $1::uuid, 'authenticated', 'authenticated', $2, NULL,
          jsonb_build_object('provider', 'emergency-db-session', 'providers', jsonb_build_array('emergency-db-session')),
-         jsonb_build_object('role', 'td', 'name', $3),
+         jsonb_build_object('role', 'td', 'name', $3::text),
          now(), now()
        )`,
       [userId, input.email, fullName],
