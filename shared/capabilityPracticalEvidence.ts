@@ -683,7 +683,7 @@ const SERVICE_READINESS_PROOF: CapabilityPracticalProofDefinition = {
     "Walk through pre-session preparation using a fictional assigned learner background and valid topic history. Separate recorded facts from assumptions and preserve the system-selected state and drill.",
     "Distinguish neutral topic placement from a valid TPS timing baseline and explain how each is established.",
     "Build a usable three-layer topic reference: Vocabulary; Method, including recognition and ordered steps; Reason, why the method fits. Model a short example and ask for an explain-back.",
-    "Demonstrate how a diagnostic prompt differs from a training drill and explain when each is used.",
+    "Explain the difference between Diagnosis and Training: demonstrate how a diagnostic prompt differs from a training drill, and explain when each is used.",
     "State what you would record as observation, what remains inference, and what must be left to RI-OS or escalated.",
   ],
   declarationPrompts: [
