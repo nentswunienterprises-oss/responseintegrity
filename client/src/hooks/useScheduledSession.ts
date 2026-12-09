@@ -147,14 +147,31 @@ export function useSubmitScheduledSessionRecording(studentId) {
 
 export function useConfirmTrainingSession(studentId) {
   const queryClient = useQueryClient();
+  const sessionsQueryKey = ["/api/tutor/students/training-sessions", studentId];
 
   return useMutation({
     mutationFn: async ({ sessionId }: SessionIdInput) => {
       const res = await apiRequest("POST", `/api/tutor/students/${studentId}/training-sessions/${sessionId}/confirm`);
       return await res.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tutor/students/training-sessions", studentId] });
+    onSuccess: (result: any) => {
+      // Confirmation is authoritative as soon as the server returns the
+      // updated booking. Reflect it immediately so the pending list and
+      // Sandbox launch gate do not wait on a separate session-list refetch.
+      if (result?.session?.id) {
+        queryClient.setQueryData(sessionsQueryKey, (current: any) => {
+          if (!current || !Array.isArray(current.sessions)) return current;
+          return {
+            ...current,
+            sessions: current.sessions.map((session: any) =>
+              String(session.id) === String(result.session.id)
+                ? { ...session, ...result.session }
+                : session,
+            ),
+          };
+        });
+      }
+      return queryClient.invalidateQueries({ queryKey: sessionsQueryKey });
     },
   });
 }
