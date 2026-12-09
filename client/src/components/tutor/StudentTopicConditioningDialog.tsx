@@ -834,6 +834,18 @@ function formatSessionDateTimeLabel(dateText?: string): string {
   });
 }
 
+function isSuccessfulTrainingSessionMessage(message: string | null | undefined): boolean {
+  const normalized = String(message || "").trim().toLowerCase();
+  return [
+    "specialist confirmed",
+    "google meet attached",
+    "google meet synced",
+    "meet sync retried",
+    "training session cancelled",
+    "specialist sent a new time",
+  ].some((successPrefix) => normalized.startsWith(successPrefix));
+}
+
 function buildTopics(
   parentTopics: string | null | undefined,
   map: TopicConditioningMap | null | undefined,
@@ -2933,7 +2945,7 @@ export default function StudentTopicConditioningDialog({
                           ))}
                         </div>
                         {trainingSessionMeetMessage ? (
-                          <p className={trainingSessionMeetMessage.includes("attached") ? "text-green-700" : "text-red-600"}>
+                          <p className={isSuccessfulTrainingSessionMessage(trainingSessionMeetMessage) ? "text-green-700" : "text-red-600"}>
                             {trainingSessionMeetMessage}
                           </p>
                         ) : null}
@@ -3045,7 +3057,7 @@ export default function StudentTopicConditioningDialog({
                           </div>
                         )}
                         {trainingSessionMeetMessage ? (
-                          <p className={trainingSessionMeetMessage.includes("created") ? "text-green-700" : "text-red-600"}>
+                          <p className={isSuccessfulTrainingSessionMessage(trainingSessionMeetMessage) ? "text-green-700" : "text-red-600"}>
                             {trainingSessionMeetMessage}
                           </p>
                         ) : null}
@@ -3147,7 +3159,7 @@ export default function StudentTopicConditioningDialog({
                           ))}
                         </div>
                         {trainingSessionMeetMessage ? (
-                          <p className={trainingSessionMeetMessage.includes("attached") ? "text-green-700" : "text-red-600"}>
+                          <p className={isSuccessfulTrainingSessionMessage(trainingSessionMeetMessage) ? "text-green-700" : "text-red-600"}>
                             {trainingSessionMeetMessage}
                           </p>
                         ) : null}
@@ -3161,7 +3173,7 @@ export default function StudentTopicConditioningDialog({
                           The parent must confirm this lesson before Meet is attached and drills can launch.
                         </p>
                         {trainingSessionMeetMessage ? (
-                          <p className={trainingSessionMeetMessage.includes("created") ? "text-green-700" : "text-red-600"}>
+                          <p className={isSuccessfulTrainingSessionMessage(trainingSessionMeetMessage) ? "text-green-700" : "text-red-600"}>
                             {trainingSessionMeetMessage}
                           </p>
                         ) : null}
@@ -3175,7 +3187,7 @@ export default function StudentTopicConditioningDialog({
                           This lesson is outside the live/imminent launch window.
                         </p>
                         {trainingSessionMeetMessage ? (
-                          <p className={trainingSessionMeetMessage.includes("created") ? "text-green-700" : "text-red-600"}>
+                          <p className={isSuccessfulTrainingSessionMessage(trainingSessionMeetMessage) ? "text-green-700" : "text-red-600"}>
                             {trainingSessionMeetMessage}
                           </p>
                         ) : null}
@@ -3187,7 +3199,7 @@ export default function StudentTopicConditioningDialog({
                           {`No Response Integrity training lesson is attached yet. The parent must schedule the package's ${weeklySessionTargetLabel} in the Sessions tab.`}
                         </p>
                         {trainingSessionMeetMessage ? (
-                          <p className={trainingSessionMeetMessage.includes("created") ? "text-xs text-green-700" : "text-xs text-red-600"}>
+                          <p className={isSuccessfulTrainingSessionMessage(trainingSessionMeetMessage) ? "text-xs text-green-700" : "text-xs text-red-600"}>
                             {trainingSessionMeetMessage}
                           </p>
                         ) : null}
