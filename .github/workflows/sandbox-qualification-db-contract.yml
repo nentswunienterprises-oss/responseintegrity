@@ -15,6 +15,10 @@ on:
       - "server/practicalEntryStatus.ts"
       - "server/capabilityPracticalEvidence.ts"
       - "server/sandboxEnvironment.ts"
+      - "server/sandboxRepPrescriptions.ts"
+      - "server/routes/sandboxEnvironment.ts"
+      - "scripts/sandboxRepRecoveryIntegration.ts"
+      - "migrations/20261209083000_sandbox_rep_prescriptions.sql"
       - "supabase/migrations/20261018194835_sandbox_preparation_plan_revisions.sql"
       - ".github/workflows/sandbox-qualification-db-contract.yml"
   workflow_dispatch:
@@ -56,3 +60,6 @@ jobs:
 
       - name: Verify persisted synthetic qualification journey against real PostgreSQL
         run: node --import tsx scripts/sandboxQualificationJourneyIntegration.ts
+
+      - name: Verify Sandbox rep prescription, evidence and retry against real PostgreSQL
+        run: node --import tsx scripts/sandboxRepRecoveryIntegration.ts

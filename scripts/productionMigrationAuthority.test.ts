@@ -15,7 +15,7 @@ test("production DB authority locks the verified The Hub baseline", () => {
   assert.equal(result.authority.productionProjectRef, "yzcnavucvwgmulcxgxvw");
   assert.equal(result.authority.baseline.commit, "a8c1aab29b230ce523c0353cfcc4eb4b1ae07627");
   assert.equal(result.baselineCount, 15);
-  assert.equal(result.managedCount, 30);
+  assert.equal(result.managedCount, 31);
   assert.deepEqual(result.authority.previewOnlyMigrations?.map((migration) => migration.path), [
     "migrations/20261011_practicals_shared_video_benchmarks_v1.sql",
     "migrations/20261110_practicals_shared_video_benchmarks_v1_preview_compat.sql",
@@ -55,6 +55,7 @@ test("production DB authority locks the verified The Hub baseline", () => {
         "migrations/20261116110000_enforce_part3_understanding_rubric.sql",
         "migrations/20261202_resolve_scheduled_session_action_notifications.sql",
         "migrations/2026-12-08_emergency_td_onboarding_files.sql",
+        "migrations/20261209083000_sandbox_rep_prescriptions.sql",
     ],
   );
 });
@@ -94,6 +95,7 @@ test("production promotion workflow is manual-only", () => {
   assert.match(workflow, /NODE_EXTRA_CA_CERTS/);
   assert.doesNotMatch(workflow, /NODE_TLS_REJECT_UNAUTHORIZED/);
   assert.match(workflow, /RI_PRODUCTION_MIGRATION_CONFIRMATION/);
+  assert.match(workflow, /- sandbox_rep_prescriptions/);
   assert.match(workflow, /RI_PRODUCTION_MIGRATION_BATCH/);
   assert.match(workflow, /sandbox_diagnosis_v2_activate/);
   assert.match(workflow, /parent_qualification_part3_understanding/);
@@ -134,6 +136,13 @@ test("production apply batches are explicit and exclude unrelated pending migrat
   ]);
   assert.throws(() => selectManagedMigrations(authority, "all"), /Unknown or empty/);
   assert.throws(() => selectManagedMigrations(authority, ""), /must not be empty/);
+});
+
+test("Sandbox rep recovery has a scoped additive migration batch", () => {
+  const migrations = selectManagedMigrations(loadProductionMigrationAuthority(), "sandbox_rep_prescriptions");
+  assert.deepEqual(migrations.map(({ path, risk }) => ({ path, risk })), [
+    { path: "migrations/20261209083000_sandbox_rep_prescriptions.sql", risk: "additive" },
+  ]);
 });
 
 test("V4 production activation is separately guarded and preserves the V1 bank", () => {

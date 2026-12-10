@@ -240,27 +240,18 @@ export const loadTpsTimerContractById = async (
 export const loadLatestTpsTimerContract = async ({
   studentId,
   topic,
+  queryClient,
 }: {
   studentId: string;
   topic: string;
+  queryClient?: QueryClient;
 }): Promise<PersistedTpsTimerContract | null> => {
   const normalizedStudentId = clean(studentId);
   const normalizedTopicKey = topicKey(topic);
   if (!normalizedStudentId || !normalizedTopicKey) return null;
 
-  if (isEmergencyDbMode()) {
-    const result = await pool.query(
-      `SELECT *
-         FROM public.${TABLE}
-        WHERE student_id = $1
-          AND topic_key = $2
-        ORDER BY created_at DESC
-        LIMIT 1`,
-      [normalizedStudentId, normalizedTopicKey],
-    );
-    return result.rows[0]
-      ? rowToContract(result.rows[0] as TimerContractRow)
-      : null;
+  if (queryClient || isEmergencyDbMode()) {
+    return loadLatestTpsTimerContractDirect(queryClient ?? pool, normalizedStudentId, normalizedTopicKey);
   }
 
   const { data, error } = await supabase
