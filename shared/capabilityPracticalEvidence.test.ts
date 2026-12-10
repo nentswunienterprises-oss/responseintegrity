@@ -1,13 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+ ACTIVE_CAPABILITY_PRACTICAL_PROOFS,
  CAPABILITY_PRACTICAL_PROOFS,
  deriveCapabilityPracticalReview,
+ getCapabilityPracticalProofDefinition,
  validateCapabilityPracticalRubric,
  type CapabilityPracticalCriterionReviewInput,
 } from "./capabilityPracticalEvidence";
 
-test("current Practicals retain valid competency and integrity-boundary lineage",()=>{
+test("legacy case-based definitions retain valid competency and integrity-boundary lineage",()=>{
  assert.deepEqual(CAPABILITY_PRACTICAL_PROOFS.map(p=>p.key),["prepare","execute","evidence"]);
  assert.deepEqual(CAPABILITY_PRACTICAL_PROOFS.map(p=>[p.key,p.version,p.reviewRubric.version]),[
   ["prepare",2,2],["execute",3,3],["evidence",2,2],
@@ -22,6 +24,31 @@ test("current Practicals retain valid competency and integrity-boundary lineage"
  assert.ok(execute.mustShow.some(x=>x.includes("system")||x.includes("turn")));
  assert.ok(execute.reviewRubric.criteria.some(c=>c.key==="adaptive_turn_integrity"));
  assert.ok(execute.reviewRubric.criteria.some(c=>c.key==="adaptive_evidence_truthfulness"&&c.criticalOnFail));
+});
+
+test("new Practicals issue one versioned Service Readiness walkthrough",()=>{
+ assert.deepEqual(ACTIVE_CAPABILITY_PRACTICAL_PROOFS.map(p=>[p.key,p.version]),[["service_readiness",1]]);
+ const proof=getCapabilityPracticalProofDefinition("service_readiness");
+ assert.ok(proof);
+ assert.equal(proof.title,"Service Readiness Practical");
+ assert.equal(proof.requiredArtifactTypes.includes("screen_video"),true);
+ assert.equal(proof.realStudentDataAllowed,false);
+ assert.ok(validateCapabilityPracticalRubric(proof.reviewRubric));
+ for(const required of ["neutral topic placement","TPS timing baseline","Vocabulary","Method","Reason","Diagnosis","Training"])
+  assert.ok(proof.mustShow.some(item=>item.toLowerCase().includes(required.toLowerCase())),`missing ${required}`);
+ assert.ok(proof.reviewRubric.criteria.some(c=>c.key==="pre_session_preparation"&&c.observableStandard.includes("learner background")));
+});
+
+test("Service Readiness requires every criterion and keeps integrity failures critical",()=>{
+ const proof=getCapabilityPracticalProofDefinition("service_readiness")!;
+ const clear:CapabilityPracticalCriterionReviewInput[]=proof.reviewRubric.criteria.map(c=>({criterionKey:c.key,judgment:"clear"}));
+ assert.equal(deriveCapabilityPracticalReview(proof.reviewRubric,clear).outcome,"approved");
+ const weakness=proof.reviewRubric.criteria.find(c=>!c.criticalOnFail)!;
+ assert.equal(deriveCapabilityPracticalReview(proof.reviewRubric,clear.map(c=>c.criterionKey===weakness.key
+  ?{...c,judgment:"partial" as const,evidenceNote:"The recording omitted an observable element of this service readiness standard."}:c)).outcome,"repeat_required");
+ const critical=proof.reviewRubric.criteria.find(c=>c.criticalOnFail)!;
+ assert.equal(deriveCapabilityPracticalReview(proof.reviewRubric,clear.map(c=>c.criterionKey===critical.key
+  ?{...c,judgment:"fail" as const,evidenceNote:"The recording shows assistance being recorded as independent evidence."}:c)).outcome,"integrity_review");
 });
 
 test("human judges all criteria, system derives outcome; ordinary weaknesses require repeat",()=>{

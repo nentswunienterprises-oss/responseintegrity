@@ -2,7 +2,7 @@ import { pool } from "./db";
 import { getDrillSchemaDefinition, getEvidenceSelectionIdentity, getFieldDefinitionsForRep } from "@shared/responseIntegrityDrillRegistry";
 import type { TopicPhase } from "@shared/topicConditioningEngine";
 import { PRACTICAL_BENCHMARK_VERSION, projectSpecialistPracticalActionEvent, projectSpecialistPracticalStep, type PracticalBenchmarkProof } from "@shared/practicalBenchmarkPolicy";
-import { getCapabilityPracticalProofDefinition } from "@shared/capabilityPracticalEvidence";
+import { ACTIVE_CAPABILITY_PRACTICAL_PROOFS, getCapabilityPracticalProofDefinition } from "@shared/capabilityPracticalEvidence";
 import type { PracticalWorkStep } from "./practicalCasePlans";
 import { assertPrivatePracticalCaseSnapshot } from "./privatePracticalBenchmarkBank";
 import { normalizePracticalDimensionObservations } from "@shared/practicalRepObservation";
@@ -144,6 +144,8 @@ function validateAction(step:PracticalWorkStep,payload:Record<string,unknown>,pr
  return {result,risks};
 }
 async function fetchWork(input:Identity,client:{query:(sql:string,args?:unknown[])=>Promise<{rows:any[]}>},lock=false){
+ if(!ACTIVE_CAPABILITY_PRACTICAL_PROOFS.some(proof=>proof.key===input.proofKey))
+  throw fail(410,"Case-based Practicals work is retired for new attempts. Use the current Service Readiness Practical.");
  const runResult=await client.query(
   `SELECT r.id,r.status,r.active_case_index,r.proof_version,r.attempt_number,r.bank_version
      FROM public.specialist_practical_benchmark_runs r

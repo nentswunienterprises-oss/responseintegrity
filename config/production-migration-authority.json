@@ -241,6 +241,10 @@
     {
       "path": "migrations/20261111043902_reconcile_scheduled_sessions_view_security.sql",
       "description": "Restore Capability Proof's scheduled_sessions_with_names view to the The Hub security contract: security_invoker=true, no PUBLIC/anon/authenticated privileges, service_role SELECT only. Applied only to Preview because The Hub already has the intended configuration; explicitly excluded from Production promotion."
+    },
+    {
+      "path": "migrations/20261209_practicals_service_readiness_v1.sql",
+      "description": "Replace forward Practicals submissions with one versioned Service Readiness walkthrough while preserving legacy evidence and TD reviews. Preview-only pending protected migration planning, application, schema readback and acceptance; excluded from The Hub Production plan and apply."
     }
   ],
   "migrationBatches": {
