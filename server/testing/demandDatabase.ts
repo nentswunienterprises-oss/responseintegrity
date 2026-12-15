@@ -22,6 +22,7 @@ export async function createDemandDatabase() {
 export async function serveDemandDatabase(db: any) {
   const app = express();
   app.use(express.json());
+  let restRequestCount = 0;
   const identifier = (value: string) => {
     if (!/^[a-z_][a-z_0-9]*$/i.test(value)) throw new Error(`Unsupported test identifier: ${value}`);
     return `"${value}"`;
@@ -44,6 +45,7 @@ export async function serveDemandDatabase(db: any) {
     } catch (error: any) { res.status(400).json({ message: error.message, code: error.code }); }
   });
   app.all('/rest/v1/:table', async (req, res) => {
+    restRequestCount += 1;
     try {
       const values: any[] = [];
       const bind = (value: any) => { values.push(value); return `$${values.length}`; };
@@ -104,5 +106,9 @@ export async function serveDemandDatabase(db: any) {
   });
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  return { url: `http://127.0.0.1:${(server.address() as any).port}`, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
+  return {
+    url: `http://127.0.0.1:${(server.address() as any).port}`,
+    getRestRequestCount: () => restRequestCount,
+    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+  };
 }
