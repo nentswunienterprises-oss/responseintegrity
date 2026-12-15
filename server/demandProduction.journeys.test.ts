@@ -49,6 +49,15 @@ test('real HTTP signup → Gateway → qualification → handover → assignment
   const ok=async (method:string,path:string,user?:string,body?:any) => {
     const response=await request(method,path,user,body); assert.equal(response.status,200,JSON.stringify(response.body)); return response.body;
   };
+  const inEmergencyMode=async <T>(operation:()=>Promise<T>):Promise<T> => {
+    const previous=process.env.EMERGENCY_DB_MODE;
+    process.env.EMERGENCY_DB_MODE='true';
+    try { return await operation(); }
+    finally {
+      if(previous===undefined) delete process.env.EMERGENCY_DB_MODE;
+      else process.env.EMERGENCY_DB_MODE=previous;
+    }
+  };
   const rows=async (table:string) => (await db.query(`SELECT * FROM ${table}`)).rows;
   const enrollment=async (user:string) => (await db.query('SELECT * FROM parent_enrollments WHERE user_id=$1',[user])).rows[0];
   const evidence:any[]=[];
@@ -144,7 +153,13 @@ test('real HTTP signup → Gateway → qualification → handover → assignment
       "INSERT INTO response_integrity_diagnosis_runs(id,student_id,tutor_id,topic,starting_phase,scheduled_session_id,session_context,status,probe_history,decision,source_drill_id,completed_at) VALUES ($1,$2,'specialist','Algebra','Clarity',$3,'intro','completed','[]'::jsonb,'{}'::jsonb,$4,now())",
       [introDrill.id,e.assigned_student_id,session.id,String(introDrill.id)],
     );
-    await ok('POST','/api/tutor/proposal','specialist',{studentId:e.assigned_student_id,enrollmentId:e.id,recommendedPlan:'Monthly package',justification:'Evidence-based entry',packageKey:'monthly_8'});
+    if (entry === 'commercial') {
+      const restRequestsBeforeProposal=transport.getRestRequestCount();
+      await inEmergencyMode(()=>ok('POST','/api/tutor/proposal','specialist',{studentId:e.assigned_student_id,enrollmentId:e.id,recommendedPlan:'Monthly package',justification:'Evidence-based entry',packageKey:'monthly_8'}));
+      assert.equal(transport.getRestRequestCount(),restRequestsBeforeProposal,'Emergency Mode proposal must not depend on Supabase REST');
+    } else {
+      await ok('POST','/api/tutor/proposal','specialist',{studentId:e.assigned_student_id,enrollmentId:e.id,recommendedPlan:'Monthly package',justification:'Evidence-based entry',packageKey:'monthly_8'});
+    }
     await snapshot(user,'proposal sent');
     const accepted=await ok('POST','/api/parent/proposal/accept',user,{});
     if(entry==='commercial') {
@@ -161,18 +176,18 @@ test('real HTTP signup → Gateway → qualification → handover → assignment
     assert.equal(lineage.enrollment.assignment_lane,'commercial');
   });
 
-  await t.test('Sandbox Specialist can send a proposal from finalized direct diagnosis without a calendar booking',async()=>{
+  await t.test('Emergency Mode Sandbox proposal uses finalized direct diagnosis without Supabase or a calendar booking',async()=>{
     await db.query("UPDATE tutor_assignments SET operational_mode='sandbox' WHERE tutor_id='specialist'");
     await db.query("INSERT INTO users(id,role,name,email) VALUES ('sandbox-direct-parent','parent','Sandbox Direct Parent','sandbox-direct-parent@example.test')");
     await db.query("INSERT INTO parents(user_id,onboarding_type) VALUES ('sandbox-direct-parent','pending')");
     const studentId='sandbox-direct-diagnosis-student';
     const enrollment=(await db.query(
-      "INSERT INTO parent_enrollments(user_id,parent_full_name,status,current_step,is_sandbox_account,assigned_tutor_id,assigned_student_id) VALUES ('sandbox-direct-parent','Sandbox Direct Parent','assigned','assigned',true,'specialist',$1) RETURNING id",
+      "INSERT INTO parent_enrollments(user_id,parent_full_name,student_full_name,student_grade,status,current_step,is_sandbox_account,assigned_tutor_id,assigned_student_id) VALUES ('sandbox-direct-parent','Sandbox Direct Parent','Sandbox Direct Student','10','assigned','assigned',true,'specialist',$1) RETURNING id",
       [studentId],
     )).rows[0];
     await db.query(
-      "INSERT INTO students(id,parent_id,tutor_id,parent_enrollment_id,full_name,name,personal_profile) VALUES ($1,'sandbox-direct-parent','specialist',$2,'Sandbox Direct Student','Sandbox Direct Student',$3::jsonb)",
-      [studentId,enrollment.id,JSON.stringify({workflow:{assignmentAcceptedAt:new Date().toISOString()}})],
+      "INSERT INTO students(id,parent_id,tutor_id,parent_enrollment_id,full_name,name,personal_profile) VALUES ($1,'sandbox-direct-parent','specialist',NULL,'Sandbox Direct Student','Sandbox Direct Student',$2::jsonb)",
+      [studentId,JSON.stringify({workflow:{assignmentAcceptedAt:new Date().toISOString()}})],
     );
     const drillId=(await db.query("SELECT gen_random_uuid()::text AS id")).rows[0].id;
     const drill={drillType:'diagnosis',sessionContextKind:'intro',introTopic:'Algebra',summary:{phase:'Clarity',stability:'Low',reason:'Observed response evidence',nextAction:'Continue phase work'}};
@@ -185,16 +200,21 @@ test('real HTTP signup → Gateway → qualification → handover → assignment
       [drillId,studentId,drillId],
     );
 
-    const sent=await ok('POST','/api/tutor/proposal','specialist',{
+    const restRequestsBeforeProposal=transport.getRestRequestCount();
+    const sent=await inEmergencyMode(()=>ok('POST','/api/tutor/proposal','specialist',{
       studentId,
-      enrollmentId:enrollment.id,
       introDrillId:drillId,
       recommendedPlan:'Monthly package',
       justification:'Evidence-based entry',
       packageKey:'monthly_8',
-    });
+    }));
+    assert.equal(transport.getRestRequestCount(),restRequestsBeforeProposal,'Emergency Mode proposal must not depend on Supabase REST');
     const savedProposal=(await db.query("SELECT id FROM onboarding_proposals WHERE enrollment_id=$1 ORDER BY created_at DESC LIMIT 1",[enrollment.id])).rows[0];
     assert.ok(savedProposal?.id,JSON.stringify(sent));
+    assert.equal(sent.proposal.student_id,studentId);
+    assert.equal(sent.proposal.enrollment_id,enrollment.id);
+    assert.equal(sent.proposal.topic_conditioning_topic,'Algebra');
+    assert.equal((await db.query("SELECT parent_enrollment_id FROM students WHERE id=$1",[studentId])).rows[0].parent_enrollment_id,enrollment.id);
     assert.equal((await db.query("SELECT COUNT(*)::int AS count FROM scheduled_sessions WHERE student_id=$1",[studentId])).rows[0].count,0);
     assert.equal((await db.query("SELECT status FROM response_integrity_diagnosis_runs WHERE id=$1",[drillId])).rows[0].status,'completed');
     await db.query("UPDATE tutor_assignments SET operational_mode='certified_live' WHERE tutor_id='specialist'");
