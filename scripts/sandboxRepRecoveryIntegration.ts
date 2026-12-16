@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import { SANDBOX_CAPABILITY_LAYERS } from "../shared/sandboxEnvironment";
 import { SANDBOX_DEVELOPMENT_PLAN_V1 } from "../shared/sandboxDevelopmentPlan";
+import { selectSandboxBehaviorProfileSeed } from "../shared/sandboxBehaviorProfiles";
 import {
   getDrillSchemaDefinitionByVersion,
   getFieldDefinitionsForRep,
@@ -176,8 +177,11 @@ try {
     await fixture.query(
       `INSERT INTO private.specialist_sandbox_trajectory_truth
         (trajectory_id,canonical_phase,canonical_stability,canonical_route,trajectory_seed,behavior_model_version,continuity_tags)
-       VALUES ($1,$2,'Low','normal_training','shared-fixture-seed',2,$3::jsonb)`,
-      [id, runner.phase, JSON.stringify([SANDBOX_DEVELOPMENT_PLAN_V1])]);
+       VALUES ($1,$2,'Low','normal_training',$4,2,$3::jsonb)`,
+      [id, runner.phase, JSON.stringify([SANDBOX_DEVELOPMENT_PLAN_V1]),
+        runner.phase === "Clarity" ? "shared-fixture-seed" : selectSandboxBehaviorProfileSeed({
+          baseSeed: "shared-retry-fixture", existingSeeds: [], preferredProfiles: ["fast_recovery"],
+        })]);
   }
   await fixture.query(
     "INSERT INTO scheduled_sessions (id,parent_id,tutor_id,student_id,type,status) VALUES ('other-booking','parent','specialist','incident','training','confirmed')");
@@ -194,7 +198,8 @@ try {
           const outcome = {
             key, version: 1, phase, setId: set.setId, repNumber: repIndex + 1,
             studentBehavior: "A synthetic response for regression testing.", weight: 1,
-            trajectoryClass: "supported", canonicalObservations,
+            trajectoryClass: phase === "Structured Execution" && pattern === 6 ? "breakdown"
+              : phase === "Structured Execution" && pattern === 2 ? "near_stable" : "supported", canonicalObservations,
             ...(phase === "Structured Execution" && pattern === 6 ? { canonicalPrerequisiteSentinel: "held" } : {}),
           };
           await fixture.query(
