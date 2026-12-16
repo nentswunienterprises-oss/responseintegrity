@@ -737,6 +737,12 @@ export function selectSandboxOutcome(input: {
         !Number.isInteger(input.context.developmentRepIndex) || input.context.developmentRepIndex! < 0) {
       throw new Error("Sandbox development plan requires versioned, owned lesson context.");
     }
+    const planned = sandboxDevelopmentCandidates({
+      seed: input.seed, candidates: plausible, phase: input.context.prescribedPhase,
+      completedLessons: sandboxDevelopmentLessons(input.context.continuityTags!, input.context.developmentTopicKey, input.context.prescribedPhase),
+      repIndex: input.context.developmentRepIndex!, previous: input.context.previousTrajectoryClass,
+    });
+    // Coverage may rank equivalent developmental scenes, never change the response class.
     const targetsPrerequisite = input.context.developmentCoverageTarget === "prerequisite" &&
       input.context.behaviorModelVersion === 2 &&
       input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
@@ -744,7 +750,7 @@ export function selectSandboxOutcome(input: {
       getTrainingPrerequisiteSentinelDefinition(input.context.prescribedPhase) !== null;
     if (targetsPrerequisite) {
       const seen = new Set(input.context.seenPrerequisiteOpportunityKeys || []);
-      const eligible = plausible.filter((item) => {
+      const eligible = planned.filter((item) => {
         if (!hasAuthoredPrerequisiteTrigger(item)) return false;
         const opportunityKey = sandboxTrainingOpportunityKey({
           bankKey: input.context.developmentBankKey!,
@@ -769,11 +775,6 @@ export function selectSandboxOutcome(input: {
         return [...eligible].sort((a, b) => score(a) - score(b) || a.key.localeCompare(b.key))[0];
       }
     }
-    const planned = sandboxDevelopmentCandidates({
-      seed: input.seed, candidates: plausible, phase: input.context.prescribedPhase,
-      completedLessons: sandboxDevelopmentLessons(input.context.continuityTags!, input.context.developmentTopicKey, input.context.prescribedPhase),
-      repIndex: input.context.developmentRepIndex!, previous: input.context.previousTrajectoryClass,
-    });
     // Retain the already-gated exceptional worked-example incident during
     // initial development only, after the profile's opening opportunities.
     if (input.context.developmentRepIndex === 2 &&
