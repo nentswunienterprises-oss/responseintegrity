@@ -1660,9 +1660,9 @@ export async function getSandboxCapabilityReadiness(input: {
            JOIN public.students s ON s.id = t.student_id AND s.tutor_id = t.tutor_id
            JOIN public.parent_enrollments pe ON pe.id = s.parent_enrollment_id AND pe.is_sandbox_account = true
           WHERE t.tutor_assignment_id = $1 AND t.tutor_id = $2
-            AND t.bank_key = $3 AND t.bank_version = $4
+            AND t.bank_key = $3 AND t.bank_version = $4 AND t.status = 'active'
             AND EXISTS (SELECT 1 FROM public.scheduled_sessions b
-                        WHERE b.student_id = t.student_id AND b.tutor_id = t.tutor_id
+                        WHERE b.student_id::text = t.student_id::text AND b.tutor_id::text = t.tutor_id::text
                           AND b.type = 'training' AND b.status IN ('confirmed', 'ready', 'live'))`,
         [input.tutorAssignmentId, input.tutorId, bank.bankKey, bank.bankVersion],
       );
