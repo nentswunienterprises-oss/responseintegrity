@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible } from './sandboxDevelopmentPlan';
+import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference } from './sandboxDevelopmentPlan';
 import { resolveSandboxBehaviorProfile, SANDBOX_BEHAVIOR_PROFILE_IDS_V1, selectSandboxBehaviorProfileSeed } from './sandboxBehaviorProfiles';
 import { selectSandboxOutcome, evaluateSandboxCompletedSession, nextSandboxContinuityState, compareSandboxTurn, type SandboxOutcomeDefinition, type SandboxCompletedTurn } from './sandboxEnvironment';
 import { getDrillSchemaDefinition, getFieldDefinitionsForRep, getEvidenceSelectionIdentity, resolveEvidenceSelection } from './responseIntegrityDrillRegistry';
@@ -256,4 +256,30 @@ test('coverage targeting can prefer a distinct authored check within a scheduled
   developmentTopicKey:'test topic',developmentRepIndex:0,developmentCoverageTarget:'prerequisite' as const,
   developmentBankKey:'sandbox_stateful_environment',developmentBankVersion:4};
  assert.equal(selectSandboxOutcome({seed,outcomes:candidates,context}).key,breakdown.key);
+});
+
+
+test('new V4 allocation reserves missing authentic challenge capacity without changing existing learners',()=>{
+ const initial = SANDBOX_BEHAVIOR_PROFILE_IDS_V1.filter(id=>id!=='fast_recovery').map(seedFor);
+ const snapshot = [...initial];
+ assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:initial,uninitializedStudents:0}),'additional_student_required');
+ assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:initial,uninitializedStudents:1}),'uninitialized_student');
+ const preferred = sandboxPrerequisiteAllocationPreference({activeSeeds:initial,otherwisePreferred:['quietly_strong']});
+ const added = selectSandboxBehaviorProfileSeed({baseSeed:'fresh-capacity',existingSeeds:initial,preferredProfiles:preferred});
+ assert.equal(resolveSandboxBehaviorProfile(added),'fast_recovery');
+ assert.deepEqual(initial,snapshot);
+ assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:[...initial,added],uninitializedStudents:0}),'established');
+ assert.deepEqual(sandboxPrerequisiteAllocationPreference({activeSeeds:[...initial,added],otherwisePreferred:['quietly_strong']}),['quietly_strong']);
+});
+
+test('every new roster establishes challenge capacity on its first allocation and retains diversity',()=>{
+ for(let trial=0;trial<32;trial++){
+  const seeds:string[]=[];
+  for(let i=0;i<6;i++){
+   const seed=selectSandboxBehaviorProfileSeed({baseSeed:`roster-${trial}-${i}`,existingSeeds:seeds,preferredProfiles:sandboxPrerequisiteAllocationPreference({activeSeeds:seeds})});
+   seeds.push(seed);
+   assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:seeds,uninitializedStudents:0}),'established');
+  }
+  assert.equal(new Set(seeds.map(resolveSandboxBehaviorProfile)).size,6);
+ }
 });
