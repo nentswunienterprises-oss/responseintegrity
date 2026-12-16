@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1, hasSandboxDevelopmentPlan, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible } from "@shared/sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, hasSandboxDevelopmentPlan, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
 import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
@@ -938,7 +938,10 @@ async function ensureTrajectory(input: {
           AND existing.tutor_id = $2
           AND existing.bank_key = $3
           AND existing.bank_version = $4
-          AND existing.id <> $5`,
+          AND existing.id <> $5
+          AND (existing.bank_version <> 4 OR (existing.status = 'active' AND truth.behavior_model_version = 2
+            AND EXISTS (SELECT 1 FROM public.students s JOIN public.parent_enrollments pe ON pe.id = s.parent_enrollment_id
+              WHERE s.id = existing.student_id AND s.tutor_id = existing.tutor_id AND pe.is_sandbox_account = true)))`,
       [input.tutorAssignmentId, input.tutorId, input.bank.bankKey,
        input.bank.bankVersion, trajectory.id],
     );
@@ -971,10 +974,15 @@ async function ensureTrajectory(input: {
       const least = Math.min(...eligible.map(id => counts.get(id)!));
       preferredProfiles = eligible.filter(id => counts.get(id) === least);
     }
+    const activeSeeds = existingProfileSeeds.rows.map(row => String(row.trajectory_seed));
+    // Reserve authentic prerequisite-bearing development capacity at first
+    // allocation, regardless of counters. Never reseed an existing learner.
     const trajectorySeed = selectSandboxBehaviorProfileSeed({
       baseSeed: baseTrajectorySeed,
-      preferredProfiles,
-      existingSeeds: existingProfileSeeds.rows.map(row => String(row.trajectory_seed)),
+      preferredProfiles: developmentPlan
+        ? sandboxPrerequisiteAllocationPreference({ activeSeeds, otherwisePreferred: preferredProfiles })
+        : preferredProfiles,
+      existingSeeds: activeSeeds,
     });
     await client.query(
       `INSERT INTO private.specialist_sandbox_trajectory_truth (
@@ -1618,6 +1626,36 @@ async function readinessFor(input: {
   };
 }
 
+/** Aggregate roster capacity only: no private identity, seed, outcome or
+ * upcoming response is returned. Source gaps fail closed rather than indicating
+ * that the Specialist needs another student. */
+export async function getSandboxPrerequisiteRosterCapacity(input: {
+  tutorAssignmentId: string;
+  tutorId: string;
+  bankKey: string;
+  bankVersion: number;
+}): Promise<SandboxPrerequisiteRosterCapacity> {
+  if (!isSandboxDevelopmentPlanEligible({ ...input, behaviorModelVersion: 2 })) return "unavailable";
+  const result = await pool.query(
+    `SELECT t.id AS trajectory_id, truth.trajectory_seed, truth.behavior_model_version
+         FROM public.students s
+         JOIN public.parent_enrollments pe ON pe.id = s.parent_enrollment_id AND pe.is_sandbox_account = true
+         LEFT JOIN public.specialist_sandbox_trajectories t
+           ON t.student_id = s.id AND t.tutor_id = s.tutor_id
+          AND t.tutor_assignment_id = $1 AND t.bank_key = $3 AND t.bank_version = $4 AND t.status = 'active'
+         LEFT JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id = t.id
+        WHERE s.tutor_id = $2`,
+    [input.tutorAssignmentId, input.tutorId, input.bankKey, input.bankVersion],
+  );
+  if (!result.rows.length || result.rows.some(row => row.trajectory_id && (!row.trajectory_seed || Number(row.behavior_model_version) !== 2))) {
+    return "unavailable";
+  }
+  return sandboxPrerequisiteRosterCapacity({
+    activeSeeds: result.rows.filter(row => row.trajectory_id).map(row => String(row.trajectory_seed)),
+    uninitializedStudents: result.rows.filter(row => !row.trajectory_id).length,
+  });
+}
+
 export async function getSandboxCapabilityReadiness(input: {
   tutorAssignmentId: string;
   tutorId: string;
@@ -1651,7 +1689,8 @@ export async function getSandboxCapabilityReadiness(input: {
     bookedTrainingStudents: number;
     eligiblePhaseStudents: number;
     missingTimerStudents: number;
-  } = { status: "unavailable", bookedTrainingStudents: 0, eligiblePhaseStudents: 0, missingTimerStudents: 0 };
+    rosterCapacity: SandboxPrerequisiteRosterCapacity;
+  } = { status: "unavailable", bookedTrainingStudents: 0, eligiblePhaseStudents: 0, missingTimerStudents: 0, rosterCapacity: "unavailable" };
   if (readiness.qualification.sourceStatus === "available") {
     try {
       const result = await pool.query(
@@ -1679,8 +1718,11 @@ export async function getSandboxCapabilityReadiness(input: {
           else missingTimerStudents++;
         }
       }
+      const rosterCapacity = await getSandboxPrerequisiteRosterCapacity({
+        ...input, bankKey: bank.bankKey, bankVersion: bank.bankVersion,
+      });
       prerequisiteRouteAvailability = { status: "available", bookedTrainingStudents: result.rows.length,
-        eligiblePhaseStudents, missingTimerStudents };
+        eligiblePhaseStudents, missingTimerStudents, rosterCapacity };
     } catch (error) {
       console.warn("Sandbox prerequisite route availability could not be read", error);
     }
