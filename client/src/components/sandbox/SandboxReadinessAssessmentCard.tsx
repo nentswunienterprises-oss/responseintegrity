@@ -50,6 +50,12 @@ export type CapabilityReadiness = {
     developmentCoverageReady: boolean;
     qualificationReady: boolean;
     sourceStatus?: "available" | "unavailable";
+    prerequisiteRouteAvailability?: {
+      status: "available" | "unavailable";
+      bookedTrainingStudents: number;
+      eligiblePhaseStudents: number;
+      missingTimerStudents: number;
+    };
     qualifyingSessions: number;
     requiredSessions: number | null;
     phaseCounts: Record<string, number>;
@@ -547,6 +553,7 @@ export function SandboxReadinessAssessmentCard({
                         .filter((requirement) => requirement.category === category)
                         .map((requirement) => {
                           const guidance = getSandboxCoverageGuidance(requirement.key, requirement.category, requirement.label);
+                          const routes = requirement.key === "situation:prerequisite" && !requirement.met ? qualification?.prerequisiteRouteAvailability : undefined;
                           return (
                             <div key={requirement.key} className="rounded-md border bg-muted/20 px-3 py-2 text-xs">
                               <div className="flex items-center justify-between gap-2">
@@ -564,6 +571,10 @@ export function SandboxReadinessAssessmentCard({
                                 </p>
                               ) : null}
                               <div className="mt-3 space-y-2 border-t pt-2">
+                                {routes ? <p role="status"><span className="font-semibold">Training route availability:</span>{" "}
+                                  {routes.status === "unavailable" ? "Unable to verify routes; investigate source access."
+                                    : `${routes.eligiblePhaseStudents} of ${routes.bookedTrainingStudents} booked trajectories have an eligible Training phase and required timer. ${routes.missingTimerStudents} missing timer. This does not predict a prerequisite check.`}
+                                </p> : null}
                                 <p><span className="font-semibold">What to do:</span> {guidance.whatToDo}</p>
                                 <p className="text-muted-foreground"><span className="font-semibold text-foreground">What counts:</span> {guidance.whatCounts}</p>
                               </div>
