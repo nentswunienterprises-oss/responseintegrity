@@ -1345,3 +1345,58 @@ test("Only V1 fictional incidents are retired for newly authored reps", () => {
     ...base, behaviorModelVersion: 2,
   }), true, "Ordinary V2 observations are unchanged.");
 });
+
+
+test("projected V4 challenge positions expose distinct prerequisite checks without changing consolidation", () => {
+  const seed = selectSandboxBehaviorProfileSeed({
+    baseSeed: "projected-reachability", existingSeeds: [], preferredProfiles: ["fast_recovery"],
+  });
+  for (const phase of ["Structured Execution", "Controlled Discomfort", "Time Pressure Stability"] as const) {
+    const source = getDrillSchemaDefinitionByVersion("training", phase, 1)!;
+    const current = getDrillSchemaDefinition("training", phase);
+    const encountered = new Set<string>();
+    let repIndex = 0;
+    let previous: SandboxOutcomeDefinition["trajectoryClass"] | undefined;
+    for (const set of current.sets.filter(set => !set.modelingOnly)) {
+      const oldSet = source.sets.find(item => item.setId === set.setId)!;
+      for (let rep = 1; rep <= set.reps; rep++, repIndex++) {
+        const outcomes = Array.from({ length: 6 }, (_, index) => {
+          const pattern = index + 1;
+          return projectSandboxOutcomeToCurrentTrainingContract({
+            key: set.setId + ".rep_" + rep + ".pattern_" + pattern,
+            version: 1, phase, setId: set.setId, repNumber: rep,
+            studentBehavior: "Synthetic historical fixture.", trajectoryClass: "supported", weight: 1,
+            canonicalPrerequisiteSentinel: "held",
+            canonicalObservations: Object.fromEntries(oldSet.fields.map(baseField => {
+              const field = getFieldDefinitionForRep(oldSet, rep - 1, baseField.fieldKey) || baseField;
+              return [field.fieldKey, { optionId: getRepPurposeId(oldSet, rep - 1) + "." + field.dimensionId + ".option_1" }];
+            })),
+          }, 1, 2);
+        });
+        const context = {
+          canonicalPhase: phase, canonicalStability: "Medium" as const, prescribedPhase: phase,
+          setId: set.setId, repNumber: rep, sequenceNumber: repIndex + 1,
+          previousTrajectoryClass: previous, behaviorModelVersion: 2 as const,
+          continuityTags: ["sandbox-development-plan:v1"],
+          developmentTopicKey: "fractions", developmentRepIndex: repIndex,
+          developmentBankKey: "sandbox_stateful_environment", developmentBankVersion: 4,
+          developmentCoverageTarget: "prerequisite" as const,
+        };
+        const selected = selectSandboxOutcome({ seed, outcomes, context });
+        assert.equal(selected.trajectoryClass,
+          selectSandboxOutcome({ seed, outcomes, context: { ...context, developmentCoverageTarget: undefined } }).trajectoryClass);
+        if (selected.canonicalPrerequisiteSentinel) {
+          assert.equal(compareSandboxTurn({
+            sequenceNumber: repIndex + 1, sessionNumber: 1, phase, setId: set.setId, repNumber: rep,
+            outcome: selected, specialistObservations: selected.canonicalObservations,
+            actualInterventionEvent: "none", recordedInterventionEvent: "none", conditionConformed: true,
+            specialistPrerequisiteSentinel: selected.canonicalPrerequisiteSentinel,
+          }).evidenceExact, true);
+          encountered.add(selected.key);
+        }
+        previous = selected.trajectoryClass;
+      }
+    }
+    assert.ok(encountered.size >= 1, phase + " has no reachable projected prerequisite check during an authored challenge lesson");
+  }
+});
