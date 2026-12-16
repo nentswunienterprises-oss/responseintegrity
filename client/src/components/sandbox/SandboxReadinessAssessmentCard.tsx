@@ -55,6 +55,7 @@ export type CapabilityReadiness = {
       bookedTrainingStudents: number;
       eligiblePhaseStudents: number;
       missingTimerStudents: number;
+      rosterCapacity?: "established" | "uninitialized_student" | "additional_student_required" | "unavailable";
     };
     qualifyingSessions: number;
     requiredSessions: number | null;
@@ -575,6 +576,9 @@ export function SandboxReadinessAssessmentCard({
                                   {routes.status === "unavailable" ? "Unable to verify routes; investigate source access."
                                     : `${routes.eligiblePhaseStudents} of ${routes.bookedTrainingStudents} booked trajectories have an eligible Training phase and required timer. ${routes.missingTimerStudents} missing timer. This does not predict a prerequisite check.`}
                                 </p> : null}
+                                {routes?.rosterCapacity === "additional_student_required" ? <p><span className="font-semibold">Roster capacity:</span> Existing students lack developmental diversity. COO: provision one fresh Sandbox account through the governed fresh-account action. TD: request this correction; do not alter existing student evidence.</p>
+                                  : routes?.rosterCapacity === "uninitialized_student" ? <p><span className="font-semibold">Roster capacity:</span> An assigned synthetic student has not initialized V4 development. Complete its normal onboarding and Diagnosis before requesting another account.</p>
+                                  : routes?.rosterCapacity === "unavailable" ? <p><span className="font-semibold">Roster capacity:</span> Unable to verify roster capacity; investigate source access.</p> : null}
                                 <p><span className="font-semibold">What to do:</span> {guidance.whatToDo}</p>
                                 <p className="text-muted-foreground"><span className="font-semibold text-foreground">What counts:</span> {guidance.whatCounts}</p>
                               </div>
