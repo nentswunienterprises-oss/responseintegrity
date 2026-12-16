@@ -196,6 +196,7 @@ type SpecialistDevelopmentPathway = {
           bookedTrainingStudents: number;
           eligiblePhaseStudents: number;
           missingTimerStudents: number;
+          rosterCapacity?: "established" | "uninitialized_student" | "additional_student_required" | "unavailable";
         };
         coverageRequirements?: SandboxCoverageRequirement[];
         coverageCategories?: Array<{
@@ -645,7 +646,15 @@ export default function ResponseConditioningSystem() {
                               </p>
                               <div className="mt-3 space-y-2 border-t pt-2 text-xs">
                                 {routeAvailability ? (
-                                  <p role="status"><span className="font-semibold">Training route availability:</span>{" "}
+                                  <div role="status" className="space-y-1">
+                                  {routeAvailability.rosterCapacity === "uninitialized_student" ? (
+                                    <p><span className="font-semibold">Roster capacity:</span> Start an assigned synthetic student whose development has not begun, through the normal onboarding and Diagnosis flow. Do not change existing student states.</p>
+                                  ) : routeAvailability.rosterCapacity === "additional_student_required" ? (
+                                    <p><span className="font-semibold">Roster capacity:</span> Your current students do not provide the required developmental diversity. Ask your Territory Director to request one fresh Sandbox account from the COO. Continue your existing students normally.</p>
+                                  ) : routeAvailability.rosterCapacity === "unavailable" ? (
+                                    <p><span className="font-semibold">Roster capacity:</span> Unable to verify capacity. Ask your Territory Director to investigate.</p>
+                                  ) : null}
+                                  <p><span className="font-semibold">Training route availability:</span>{" "}
                                     {routeAvailability.status === "unavailable"
                                       ? "Unable to verify current routes. Ask your Territory Director to investigate."
                                       : routeAvailability.eligiblePhaseStudents > 0
@@ -654,6 +663,7 @@ export default function ResponseConditioningSystem() {
                                           ? "No booked student currently meets the phase and timer requirements. Follow the prescribed baseline route; do not force a timed session."
                                           : "No booked student currently has an eligible Training phase. Continue the assigned developmental routes and ask your Territory Director to review the gap if it persists."}
                                   </p>
+                                </div>
                                 ) : null}
                                 <p><span className="font-semibold">What to do:</span> {guidance.whatToDo}</p>
                                 <p className="text-muted-foreground"><span className="font-semibold text-foreground">What counts:</span> {guidance.whatCounts}</p>
