@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import { SANDBOX_CAPABILITY_LAYERS } from "../shared/sandboxEnvironment";
 import { SANDBOX_DEVELOPMENT_PLAN_V1 } from "../shared/sandboxDevelopmentPlan";
-import { selectSandboxBehaviorProfileSeed } from "../shared/sandboxBehaviorProfiles";
+import { selectSandboxBehaviorProfileSeed, resolveSandboxBehaviorProfile } from "../shared/sandboxBehaviorProfiles";
 import {
   getDrillSchemaDefinitionByVersion,
   getFieldDefinitionsForRep,
@@ -347,7 +347,30 @@ try {
   assert.ok("qualification" in pendingCapacity && pendingCapacity.qualification);
   assert.ok("prerequisiteRouteAvailability" in pendingCapacity.qualification);
   assert.equal(pendingCapacity.qualification.prerequisiteRouteAvailability.rosterCapacity, "uninitialized_student");
-  console.log("Sandbox rep recovery, route availability and roster capacity verified against isolated PostgreSQL.");
+  // Exercise the actual first-allocation server path against a fresh student.
+  // The existing synthetic students and their evidence remain unchanged.
+  const beforeAllocation = await fixture.query("SELECT trajectory_id,trajectory_seed FROM private.specialist_sandbox_trajectory_truth ORDER BY trajectory_id");
+  await fixture.query("INSERT INTO students VALUES ('fresh','specialist','fresh','8','pending','{}',now())");
+  await fixture.query("INSERT INTO scheduled_sessions (id,parent_id,tutor_id,student_id,type,status) VALUES ('fresh-lesson','parent','specialist','fresh','training','confirmed')");
+  const fresh = await prepareSandboxEnvironment({
+    tutorAssignmentId: "assignment", tutorId: "specialist", studentId: "fresh",
+    scheduledSessionId: "fresh-lesson", topic: "Fractions",
+  });
+  assert.equal(fresh.status, "rep_ready");
+  const allocated = await fixture.query(
+    `SELECT truth.trajectory_seed FROM public.specialist_sandbox_trajectories t
+      JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id=t.id
+     WHERE t.student_id='fresh' AND t.status='active'`);
+  assert.equal(allocated.rows.length, 1);
+  assert.equal(resolveSandboxBehaviorProfile(allocated.rows[0].trajectory_seed), "fast_recovery");
+  const preserved = await fixture.query("SELECT trajectory_id,trajectory_seed FROM private.specialist_sandbox_trajectory_truth WHERE trajectory_id <> $1 ORDER BY trajectory_id", [fresh.trajectoryId]);
+  assert.deepEqual(preserved.rows, beforeAllocation.rows);
+  const recoveredCapacity = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in recoveredCapacity && recoveredCapacity.qualification);
+  assert.ok("prerequisiteRouteAvailability" in recoveredCapacity.qualification);
+  assert.equal(recoveredCapacity.qualification.prerequisiteRouteAvailability.rosterCapacity, "established");
+  assert.equal(recoveredCapacity.qualification.coverageRequirements.find(item => item.key === "situation:prerequisite")?.distinctCorrect, 1);
+  console.log("Sandbox rep recovery, route availability and native first-allocation roster capacity verified against isolated PostgreSQL.");
 } finally {
   await Promise.all([fixture.end(), pool.end(), sessionPool.end()]);
   await admin.query("DROP DATABASE " + database);
