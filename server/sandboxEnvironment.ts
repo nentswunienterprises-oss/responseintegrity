@@ -941,7 +941,9 @@ async function ensureTrajectory(input: {
           AND existing.id <> $5
           AND (existing.bank_version <> 4 OR (existing.status = 'active' AND truth.behavior_model_version = 2
             AND EXISTS (SELECT 1 FROM public.students s JOIN public.parent_enrollments pe ON pe.id = s.parent_enrollment_id
-              WHERE s.id = existing.student_id AND s.tutor_id = existing.tutor_id AND pe.is_sandbox_account = true)))`,
+              WHERE s.id = existing.student_id AND s.tutor_id = existing.tutor_id AND pe.is_sandbox_account = true
+                AND pe.assigned_tutor_id::text = existing.tutor_id::text
+                AND pe.status::text IN ('awaiting_tutor_acceptance','assigned','proposal_sent','session_booked','report_received','confirmed'))))`,
       [input.tutorAssignmentId, input.tutorId, input.bank.bankKey,
        input.bank.bankVersion, trajectory.id],
     );
@@ -1638,20 +1640,21 @@ export async function getSandboxPrerequisiteRosterCapacity(input: {
   if (!isSandboxDevelopmentPlanEligible({ ...input, behaviorModelVersion: 2 })) return "unavailable";
   const result = await pool.query(
     `SELECT t.id AS trajectory_id, truth.trajectory_seed, truth.behavior_model_version
-         FROM public.students s
-         JOIN public.parent_enrollments pe ON pe.id = s.parent_enrollment_id AND pe.is_sandbox_account = true
+         FROM public.parent_enrollments pe
+         LEFT JOIN public.students s ON s.parent_enrollment_id = pe.id AND s.tutor_id::text = $2::text
          LEFT JOIN public.specialist_sandbox_trajectories t
            ON t.student_id = s.id AND t.tutor_id = s.tutor_id
           AND t.tutor_assignment_id = $1 AND t.bank_key = $3 AND t.bank_version = $4 AND t.status = 'active'
          LEFT JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id = t.id
-        WHERE s.tutor_id = $2`,
+        WHERE pe.assigned_tutor_id::text = $2::text AND pe.is_sandbox_account = true
+          AND pe.status::text IN ('awaiting_tutor_acceptance','assigned','proposal_sent','session_booked','report_received','confirmed')`,
     [input.tutorAssignmentId, input.tutorId, input.bankKey, input.bankVersion],
   );
-  if (!result.rows.length || result.rows.some(row => row.trajectory_id && (!row.trajectory_seed || Number(row.behavior_model_version) !== 2))) {
+  if (!result.rows.length || result.rows.some(row => row.trajectory_id && (!row.trajectory_seed || ![1, 2].includes(Number(row.behavior_model_version))))) {
     return "unavailable";
   }
   return sandboxPrerequisiteRosterCapacity({
-    activeSeeds: result.rows.filter(row => row.trajectory_id).map(row => String(row.trajectory_seed)),
+    activeSeeds: result.rows.filter(row => row.trajectory_id && Number(row.behavior_model_version) === 2).map(row => String(row.trajectory_seed)),
     uninitializedStudents: result.rows.filter(row => !row.trajectory_id).length,
   });
 }
