@@ -31,7 +31,7 @@ process.env.RI_SANDBOX_PREPARATION_CAPTURE_V1 = "true";
 const { pool, sessionPool } = await import("../server/db");
 const {
   prepareSandboxEnvironment, recordSandboxPreparation, getSandboxSessionPreparationPreview,
-  submitSandboxEnvironmentRep,
+  submitSandboxEnvironmentRep, getSandboxCapabilityReadiness,
 } = await import("../server/sandboxEnvironment");
 
 const fixtures = {
@@ -318,7 +318,18 @@ try {
   assert.ok("qualification" in next.readiness);
   assert.equal(next.readiness.qualification.coverageRequirements
     .find(item => item.key === "situation:prerequisite")?.distinctCorrect, 1);
-  console.log("Sandbox rep recovery verified against isolated PostgreSQL.");
+  const availability = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in availability && availability.qualification);
+  assert.ok("prerequisiteRouteAvailability" in availability.qualification);
+  assert.equal(availability.qualification.prerequisiteRouteAvailability.status, "available");
+  assert.equal(availability.qualification.prerequisiteRouteAvailability.eligiblePhaseStudents, 2);
+  await fixture.query("UPDATE scheduled_sessions SET status='completed' WHERE student_id IN ('open','other')");
+  const noRoute = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in noRoute && noRoute.qualification);
+  assert.ok("prerequisiteRouteAvailability" in noRoute.qualification);
+  assert.equal(noRoute.qualification.prerequisiteRouteAvailability.status, "available");
+  assert.equal(noRoute.qualification.prerequisiteRouteAvailability.eligiblePhaseStudents, 0);
+  console.log("Sandbox rep recovery and prerequisite route availability verified against isolated PostgreSQL.");
 } finally {
   await Promise.all([fixture.end(), pool.end(), sessionPool.end()]);
   await admin.query("DROP DATABASE " + database);
