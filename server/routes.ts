@@ -13558,7 +13558,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
     async (req: Request, res: Response) => {
       try {
         const { tutorId } = req.params;
-        const targetCount = SANDBOX_REQUIRED_ACCOUNT_COUNT + 1;
+        let targetCount = SANDBOX_REQUIRED_ACCOUNT_COUNT + 1;
+        // Keep the ordinary seventh-account behavior. For larger pre-existing
+        // rosters, allow precisely one additional fresh slot only when the
+        // persisted development ledger is open and every current V4 learner
+        // lacks requisite roster capacity. Never retire or reseed a student.
+        const assignment = await storage.getTutorAssignment(tutorId);
+        if (assignment?.id && await getTutorCertificationMode(tutorId) === "sandbox") {
+          const roster = await pool.query(
+            `SELECT COUNT(*)::int AS count FROM public.parent_enrollments
+              WHERE assigned_tutor_id = $1 AND is_sandbox_account = true
+                AND status::text = ANY($2::text[])`,
+            [tutorId, [...ACTIVE_PARENT_ENROLLMENT_STATUSES]],
+          );
+          const rosterCount = Number(roster.rows[0]?.count || 0);
+          if (rosterCount >= targetCount) {
+            const readiness = await getSandboxCapabilityReadiness({ tutorAssignmentId: assignment.id, tutorId });
+            const qualification = "qualification" in readiness ? readiness.qualification : null;
+            const requirement = qualification?.coverageRequirements.find(item => item.key === "situation:prerequisite");
+            const availability = qualification && "prerequisiteRouteAvailability" in qualification
+              ? qualification.prerequisiteRouteAvailability : null;
+            if (qualification?.sourceStatus === "available" && requirement && !requirement.met &&
+                availability?.rosterCapacity === "additional_student_required") {
+              targetCount = rosterCount + 1;
+            }
+          }
+        }
         const result = await autoProvisionSandboxAccountsForTutor(
           tutorId,
           targetCount,
