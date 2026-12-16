@@ -798,6 +798,9 @@ async function ensureTrajectory(input: {
             })) return current;
         const issued = await db.query(
           `SELECT 1 FROM private.specialist_sandbox_rep_prescriptions
+            WHERE trajectory_id = $1 AND session_number = $2
+            UNION ALL
+            SELECT 1 FROM public.specialist_sandbox_rep_events
             WHERE trajectory_id = $1 AND session_number = $2 LIMIT 1`,
           [current.trajectory.id, current.trajectory.session_number],
         );
