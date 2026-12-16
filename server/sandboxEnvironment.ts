@@ -1642,11 +1642,50 @@ export async function getSandboxCapabilityReadiness(input: {
     };
   }
 
-  return readinessFor({
-    tutorAssignmentId: input.tutorAssignmentId,
-    tutorId: input.tutorId,
-    bank,
-  });
+  const readiness = await readinessFor({ ...input, bank });
+  if (!("qualification" in readiness) || !readiness.qualification) return readiness;
+  // This is route availability, not a prediction of hidden student conduct.
+  // Do not issue prescriptions or expose truth, seeds, or exact future checks.
+  let prerequisiteRouteAvailability: {
+    status: "available" | "unavailable";
+    bookedTrainingStudents: number;
+    eligiblePhaseStudents: number;
+    missingTimerStudents: number;
+  } = { status: "unavailable", bookedTrainingStudents: 0, eligiblePhaseStudents: 0, missingTimerStudents: 0 };
+  if (readiness.qualification.sourceStatus === "available") {
+    try {
+      const result = await pool.query(
+        `SELECT t.student_id, t.specialist_phase, t.active_topic_key, t.specialist_route
+           FROM public.specialist_sandbox_trajectories t
+           JOIN public.students s ON s.id = t.student_id AND s.tutor_id = t.tutor_id
+           JOIN public.parent_enrollments pe ON pe.id = s.parent_enrollment_id AND pe.is_sandbox_account = true
+          WHERE t.tutor_assignment_id = $1 AND t.tutor_id = $2
+            AND t.bank_key = $3 AND t.bank_version = $4
+            AND EXISTS (SELECT 1 FROM public.scheduled_sessions b
+                        WHERE b.student_id = t.student_id AND b.tutor_id = t.tutor_id
+                          AND b.type = 'training' AND b.status IN ('confirmed', 'ready', 'live'))`,
+        [input.tutorAssignmentId, input.tutorId, bank.bankKey, bank.bankVersion],
+      );
+      let eligiblePhaseStudents = 0, missingTimerStudents = 0;
+      for (const row of result.rows) {
+        if (row.specialist_route !== "normal_training" || !row.active_topic_key) continue;
+        if (row.specialist_phase === "Structured Execution") {
+          eligiblePhaseStudents++;
+        } else if (row.specialist_phase === "Controlled Discomfort" || row.specialist_phase === "Time Pressure Stability") {
+          const timer = await loadLatestTpsTimerContract({
+            studentId: String(row.student_id), topic: String(row.active_topic_key), queryClient: pool,
+          });
+          if (timer) eligiblePhaseStudents++;
+          else missingTimerStudents++;
+        }
+      }
+      prerequisiteRouteAvailability = { status: "available", bookedTrainingStudents: result.rows.length,
+        eligiblePhaseStudents, missingTimerStudents };
+    } catch (error) {
+      console.warn("Sandbox prerequisite route availability could not be read", error);
+    }
+  }
+  return { ...readiness, qualification: { ...readiness.qualification, prerequisiteRouteAvailability } };
 }
 
 async function loadRepOutcomes(input: {
