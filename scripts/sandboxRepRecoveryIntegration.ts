@@ -102,7 +102,7 @@ try {
     CREATE TABLE users (id varchar PRIMARY KEY);
     CREATE TABLE tutor_assignments (id varchar PRIMARY KEY, tutor_id varchar, operational_mode varchar);
     CREATE TABLE tutor_battle_test_statuses (tutor_assignment_id varchar, mode varchar);
-    CREATE TABLE parent_enrollments (id varchar PRIMARY KEY, is_sandbox_account boolean);
+    CREATE TABLE parent_enrollments (id varchar PRIMARY KEY, is_sandbox_account boolean, assigned_tutor_id varchar, status varchar);
     CREATE TABLE students (id varchar PRIMARY KEY, tutor_id varchar, name varchar, grade varchar,
       parent_enrollment_id varchar, concept_mastery jsonb, updated_at timestamptz);
     CREATE TABLE scheduled_sessions (id varchar PRIMARY KEY, parent_id varchar, tutor_id varchar,
@@ -160,7 +160,7 @@ try {
     INSERT INTO users VALUES ('specialist');
     INSERT INTO tutor_assignments VALUES ('assignment','specialist','sandbox');
     INSERT INTO tutor_battle_test_statuses VALUES ('assignment','sandbox');
-    INSERT INTO parent_enrollments VALUES ('synthetic',true);
+    INSERT INTO parent_enrollments VALUES ('synthetic',true,'specialist','assigned');
   `);
   for (const runner of Object.values(fixtures)) {
     const id = runner.studentId;
@@ -323,13 +323,31 @@ try {
   assert.ok("prerequisiteRouteAvailability" in availability.qualification);
   assert.equal(availability.qualification.prerequisiteRouteAvailability.status, "available");
   assert.equal(availability.qualification.prerequisiteRouteAvailability.eligiblePhaseStudents, 2);
+  assert.equal(availability.qualification.prerequisiteRouteAvailability.rosterCapacity, "established");
   await fixture.query("UPDATE scheduled_sessions SET status='completed' WHERE student_id IN ('open','other')");
   const noRoute = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
   assert.ok("qualification" in noRoute && noRoute.qualification);
   assert.ok("prerequisiteRouteAvailability" in noRoute.qualification);
   assert.equal(noRoute.qualification.prerequisiteRouteAvailability.status, "available");
   assert.equal(noRoute.qualification.prerequisiteRouteAvailability.eligiblePhaseStudents, 0);
-  console.log("Sandbox rep recovery and prerequisite route availability verified against isolated PostgreSQL.");
+  // Fixture-only contrast: no active profile with the scheduled challenge.
+  // Production/Preview learner seeds are never rewritten by the application.
+  const noChallengeSeed = selectSandboxBehaviorProfileSeed({
+    baseSeed: "no-capacity-test", existingSeeds: [], preferredProfiles: ["quietly_strong"],
+  });
+  await fixture.query("UPDATE private.specialist_sandbox_trajectory_truth SET trajectory_seed=$1", [noChallengeSeed]);
+  const deficit = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in deficit && deficit.qualification);
+  assert.ok("prerequisiteRouteAvailability" in deficit.qualification);
+  assert.equal(deficit.qualification.prerequisiteRouteAvailability.rosterCapacity, "additional_student_required");
+  // An already-assigned but not yet linked student is a pending slot, not a
+  // reason to provision another account.
+  await fixture.query("INSERT INTO parent_enrollments VALUES ('pending',true,'specialist','awaiting_tutor_acceptance')");
+  const pendingCapacity = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in pendingCapacity && pendingCapacity.qualification);
+  assert.ok("prerequisiteRouteAvailability" in pendingCapacity.qualification);
+  assert.equal(pendingCapacity.qualification.prerequisiteRouteAvailability.rosterCapacity, "uninitialized_student");
+  console.log("Sandbox rep recovery, route availability and roster capacity verified against isolated PostgreSQL.");
 } finally {
   await Promise.all([fixture.end(), pool.end(), sessionPool.end()]);
   await admin.query("DROP DATABASE " + database);
