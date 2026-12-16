@@ -1,3 +1,4 @@
+import { TestAccountBanner } from "./TestAccountBanner";
 import { ReactNode, useState, useEffect, useMemo, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -567,7 +568,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
       </header>
 
       {/* Main Content - Add bottom padding on mobile for bottom nav */}
-      <main className={`max-w-7xl mx-auto px-3 py-4 sm:px-4 md:px-6 md:py-8 pb-20 md:pb-8${useRIThemeSurface ? " ri-specialist-surface" : ""}`}>{children}</main>
+      <main className={`max-w-7xl mx-auto px-3 py-4 sm:px-4 md:px-6 md:py-8 pb-20 md:pb-8${useRIThemeSurface ? " ri-specialist-surface" : ""}`}><TestAccountBanner />{children}</main>
       
       {/* Mobile Bottom Tab Navigator */}
       <MobileBottomNav navItems={navItems} unreadCount={navUnreadCount} />

@@ -1,3 +1,4 @@
+import { registerTestAccountRoutes } from "./routes/testAccounts";
 import "./loadEnv";
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes.ts";
@@ -110,6 +111,7 @@ app.use((req, res, next) => {
   await setupAuth(app); // Ensure session/auth middleware is active before routes
   registerEvidenceCompleteDiagnosisRoutes(app);
   registerTpsTimingRoutes(app);
+  registerTestAccountRoutes(app);
   registerCapabilityEngineRoutes(app);
   registerSandboxSimulationRoutes(app);
   registerSandboxEnvironmentRoutes(app);

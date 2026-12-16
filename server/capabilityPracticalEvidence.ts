@@ -1,4 +1,5 @@
 import { pool } from "./db";
+import { loadTestAccountFixture, fixturePracticalProofs } from "./testAccountFixtures";
 import { getSandboxCapabilityReadiness } from "./sandboxEnvironment";
 import { derivePracticalCompletionGate } from "@shared/practicalCompletionGate";
 import { loadPracticalEntryStatus } from "./practicalEntryStatus";
@@ -620,6 +621,8 @@ async function assertPracticalEntry(tutorAssignmentId: string, tutorId: string) 
 
 export async function getPracticalCompletionStatus(tutorAssignmentId: string, tutorId: string) {
   const entry = await getPracticalEntryStatus(tutorAssignmentId, tutorId);
+  const fixture = await loadTestAccountFixture(pool, tutorId, tutorAssignmentId);
+  const seededProofs = fixturePracticalProofs(fixture);
   const rows = await pool.query(
     `SELECT DISTINCT ON (e.proof_key) e.id, e.proof_key, e.proof_version, e.attempt_number, r.outcome
        FROM public.specialist_capability_practical_evidence e
@@ -630,6 +633,7 @@ export async function getPracticalCompletionStatus(tutorAssignmentId: string, tu
   );
   const proofs = CAPABILITY_PRACTICAL_PROOFS.map((proof) => {
     const current = rows.rows.find((r) => r.proof_key === proof.key && Number(r.proof_version) === proof.version);
+    if (!current && seededProofs.length) return seededProofs.find(p => p.key === proof.key)!;
     return { key: proof.key, version: proof.version, evidenceId: current?.id || null,
       status: current?.outcome || (current ? "submitted" : "not_submitted") };
   });
@@ -640,7 +644,12 @@ export async function getPracticalCompletionStatus(tutorAssignmentId: string, tu
        ORDER BY decided_at DESC,id DESC LIMIT 1`,
     [tutorAssignmentId,tutorId],
   );
-  const tdDecision = decisionRows.rows[0] || null;
+  const tdDecision = decisionRows.rows[0] || (seededProofs.length ? {
+    id: `test-fixture:${fixture!.id}:practical-completion`, decision: "approved",
+    proof_evidence_ids: Object.fromEntries(seededProofs.map(p => [p.key, p.evidenceId])),
+    evidence_note: "Synthetic test setup — not a real TD assessment", td_user_id: fixture!.baseline.tdId,
+    decided_at: fixture!.created_at, syntheticTestSetup: true,
+  } : null);
   const gate = derivePracticalCompletionGate({
     entryReady: entry.ready,
     proofs,

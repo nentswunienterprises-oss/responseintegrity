@@ -1,4 +1,5 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1, hasSandboxDevelopmentPlan, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible } from "@shared/sandboxDevelopmentPlan";
+import { loadTestAccountFixture, fixtureCapabilityBaseline, fixtureQualificationEvents } from "./testAccountFixtures";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, hasSandboxDevelopmentPlan, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
 import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
@@ -784,31 +785,67 @@ async function ensureTrajectory(input: {
       behaviorModelVersion: bundle.truth.behavior_model_version,
     });
     if (developmentPlanEligible && !hasSandboxDevelopmentPlan(bundle.truth.continuity_tags)) {
-      const topicKey = sandboxTopicKey(bundle.trajectory.active_topic_key);
-      let tags = [...bundle.truth.continuity_tags, SANDBOX_DEVELOPMENT_PLAN_V1];
-      if (topicKey) {
-        const completed = await pool.query(
-          `SELECT COUNT(*)::int AS count
-             FROM public.specialist_sandbox_session_evaluations
-            WHERE trajectory_id = $1 AND topic_key = $2 AND phase = $3`,
-          [bundle.trajectory.id, topicKey, bundle.trajectory.specialist_phase],
+      // Use the same trajectory/truth lock as rep issuance and submission.
+      // Do not migrate halfway through a prescribed lesson.
+      bundle = await withSandboxRepTransaction(pool, async (db) => {
+        const locked = await db.query(selectSql + " FOR UPDATE OF t, truth", selectParams);
+        if (!locked.rows[0]) throw httpError(409, "Sandbox curriculum migration could not reload the trajectory.");
+        const current = bundleFromRow(locked.rows[0]);
+        if (hasSandboxDevelopmentPlan(current.truth.continuity_tags) ||
+            !isSandboxDevelopmentPlanEligible({
+              bankKey: current.trajectory.bank_key,
+              bankVersion: Number(current.trajectory.bank_version),
+              behaviorModelVersion: current.truth.behavior_model_version,
+            })) return current;
+        const issued = await db.query(
+          `SELECT 1 FROM private.specialist_sandbox_rep_prescriptions
+            WHERE trajectory_id = $1 AND session_number = $2
+            UNION ALL
+            SELECT 1 FROM public.specialist_sandbox_rep_events
+            WHERE trajectory_id = $1 AND session_number = $2 LIMIT 1`,
+          [current.trajectory.id, current.trajectory.session_number],
         );
-        tags = migrateSandboxDevelopmentTags({
-          tags,
-          topic: topicKey,
-          phase: bundle.trajectory.specialist_phase,
-          completedLessons: Number(completed.rows[0]?.count || 0),
-        });
-      }
-      await pool.query(
-        `UPDATE private.specialist_sandbox_trajectory_truth
-            SET continuity_tags = $2::jsonb, updated_at = now()
-          WHERE trajectory_id = $1`,
-        [bundle.trajectory.id, JSON.stringify(tags)],
-      );
-      const refreshed = await pool.query(selectSql, selectParams);
-      if (!refreshed.rows[0]) throw httpError(409, "Sandbox curriculum migration could not reload the trajectory.");
-      bundle = bundleFromRow(refreshed.rows[0]);
+        if (issued.rows.length) return current;
+        const topicKey = sandboxTopicKey(current.trajectory.active_topic_key);
+        // Pass the ORIGINAL tags: pre-inserting the marker skips the migration
+        // helper's historical lesson-count branch. Condition-preserved lessons
+        // contribute experience independently of Specialist scoring accuracy.
+        let tags = [...current.truth.continuity_tags, SANDBOX_DEVELOPMENT_PLAN_V1];
+        if (topicKey) {
+          const completed = await db.query(
+            `SELECT COUNT(*)::int AS count
+               FROM public.specialist_sandbox_session_evaluations s
+              WHERE s.trajectory_id = $1 AND s.topic_key = $2 AND s.phase = $3
+                AND EXISTS (
+                  SELECT 1 FROM public.specialist_sandbox_rep_events r
+                   WHERE r.trajectory_id = s.trajectory_id AND r.session_number = s.session_number
+                     AND r.topic_key = s.topic_key AND r.phase = s.phase
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM public.specialist_sandbox_rep_events r
+                   WHERE r.trajectory_id = s.trajectory_id AND r.session_number = s.session_number
+                     AND r.topic_key = s.topic_key AND r.phase = s.phase
+                     AND r.condition_kept IS DISTINCT FROM true
+                )`,
+            [current.trajectory.id, topicKey, current.truth.canonical_phase],
+          );
+          tags = migrateSandboxDevelopmentTags({
+            tags: current.truth.continuity_tags,
+            topic: topicKey,
+            phase: current.truth.canonical_phase,
+            completedLessons: Number(completed.rows[0]?.count || 0),
+          });
+        }
+        await db.query(
+          `UPDATE private.specialist_sandbox_trajectory_truth
+              SET continuity_tags = $2::jsonb, updated_at = now()
+            WHERE trajectory_id = $1`,
+          [current.trajectory.id, JSON.stringify(tags)],
+        );
+        const refreshed = await db.query(selectSql, selectParams);
+        if (!refreshed.rows[0]) throw httpError(409, "Sandbox curriculum migration could not reload the trajectory.");
+        return bundleFromRow(refreshed.rows[0]);
+      });
     }
     const activated = await activateApprovedSandboxModelTransition({
       id: bundle.trajectory.id,
@@ -902,7 +939,12 @@ async function ensureTrajectory(input: {
           AND existing.tutor_id = $2
           AND existing.bank_key = $3
           AND existing.bank_version = $4
-          AND existing.id <> $5`,
+          AND existing.id <> $5
+          AND (existing.bank_version <> 4 OR (existing.status = 'active' AND truth.behavior_model_version = 2
+            AND EXISTS (SELECT 1 FROM public.students s JOIN public.parent_enrollments pe ON pe.id = s.parent_enrollment_id
+              WHERE s.id = existing.student_id AND s.tutor_id = existing.tutor_id AND pe.is_sandbox_account = true
+                AND pe.assigned_tutor_id::text = existing.tutor_id::text
+                AND pe.status::text IN ('awaiting_tutor_acceptance','assigned','proposal_sent','session_booked','report_received','confirmed'))))`,
       [input.tutorAssignmentId, input.tutorId, input.bank.bankKey,
        input.bank.bankVersion, trajectory.id],
     );
@@ -935,10 +977,15 @@ async function ensureTrajectory(input: {
       const least = Math.min(...eligible.map(id => counts.get(id)!));
       preferredProfiles = eligible.filter(id => counts.get(id) === least);
     }
+    const activeSeeds = existingProfileSeeds.rows.map(row => String(row.trajectory_seed));
+    // Reserve authentic prerequisite-bearing development capacity at first
+    // allocation, regardless of counters. Never reseed an existing learner.
     const trajectorySeed = selectSandboxBehaviorProfileSeed({
       baseSeed: baseTrajectorySeed,
-      preferredProfiles,
-      existingSeeds: existingProfileSeeds.rows.map(row => String(row.trajectory_seed)),
+      preferredProfiles: developmentPlan
+        ? sandboxPrerequisiteAllocationPreference({ activeSeeds, otherwisePreferred: preferredProfiles })
+        : preferredProfiles,
+      existingSeeds: activeSeeds,
     });
     await client.query(
       `INSERT INTO private.specialist_sandbox_trajectory_truth (
@@ -1466,8 +1513,20 @@ async function readinessFor(input: {
     exposureSummary(input),
     loadCleanWindowEvidence(input),
   ]);
+  const testFixture = await loadTestAccountFixture(pool, input.tutorId, input.tutorAssignmentId);
+  const fixture = testFixture?.baseline.bankKey === input.bank.bankKey &&
+    testFixture?.baseline.bankVersion === input.bank.bankVersion ? testFixture : null;
+  const baseline = fixture ? fixtureCapabilityBaseline(fixture, input.bank.capabilityPolicy) : null;
+  const effectiveExposure = baseline ? {
+    distinctPhases: Math.max(exposure.distinctPhases, baseline.exposure.distinctPhases),
+    distinctSets: Math.max(exposure.distinctSets, baseline.exposure.distinctSets),
+    distinctRepPositions: Math.max(exposure.distinctRepPositions, baseline.exposure.distinctRepPositions),
+    completedSessions: exposure.completedSessions + baseline.exposure.completedSessions,
+    stateChangeObserved: exposure.stateChangeObserved || baseline.exposure.stateChangeObserved,
+    breakdownRecoveryObserved: exposure.breakdownRecoveryObserved || baseline.exposure.breakdownRecoveryObserved,
+  } : exposure;
   const capability = evaluateSandboxCapabilityReadiness({
-    policy: input.bank.capabilityPolicy, evidence, exposure,
+    policy: input.bank.capabilityPolicy, evidence: [...(baseline?.evidence || []), ...evidence], exposure: effectiveExposure,
   });
   // Sandbox qualification V2 removes Behaviour signatures and Handover from current
   // development coverage. Production remains dormant until separately authorized.
@@ -1482,12 +1541,13 @@ async function readinessFor(input: {
   // The activation flag controls only the separate final graduation decision.
   const evidenceTimeline = await loadSandboxQualificationEvidence(input);
   const qualificationSourceGaps = evidenceTimeline.sourceGaps;
-  let qualification = evaluateSandboxQualification(evidenceTimeline.events, {
-    activated, policyVersion: 2,
+  const qualificationEvents = [...(fixture ? fixtureQualificationEvents(fixture) : []), ...evidenceTimeline.events];
+  let qualification = evaluateSandboxQualification(qualificationEvents, {
+    activated: activated || !!fixture, policyVersion: 2,
   });
   // Bind any later TD approval to the exact immutable evidence readback.
   const evidenceFingerprint = sandboxQualificationEvidenceFingerprint(
-    qualification.policyId, qualification.policyVersion, evidenceTimeline.events,
+    qualification.policyId, qualification.policyVersion, qualificationEvents,
   );
   if (qualificationSourceGaps.length) {
     qualification = {
@@ -1544,6 +1604,7 @@ async function readinessFor(input: {
   };
   return {
     policyAvailable: true as const,
+    syntheticTestSetup: fixture ? { fixtureId: fixture.id, presetVersion: 1, acceptanceEvidence: false } : null,
     bankKey: input.bank.bankKey,
     bankVersion: input.bank.bankVersion,
     policyVersion: input.bank.capabilityPolicy.policyVersion,
@@ -1578,8 +1639,39 @@ async function readinessFor(input: {
     },
     practicalsReady: capability.practicalsReady && qualification.qualificationReady,
     reason: capability.practicalsReady ? qualification.reason : capability.reason,
-    exposure,
+    exposure: effectiveExposure,
   };
+}
+
+/** Aggregate roster capacity only: no private identity, seed, outcome or
+ * upcoming response is returned. Source gaps fail closed rather than indicating
+ * that the Specialist needs another student. */
+export async function getSandboxPrerequisiteRosterCapacity(input: {
+  tutorAssignmentId: string;
+  tutorId: string;
+  bankKey: string;
+  bankVersion: number;
+}): Promise<SandboxPrerequisiteRosterCapacity> {
+  if (!isSandboxDevelopmentPlanEligible({ ...input, behaviorModelVersion: 2 })) return "unavailable";
+  const result = await pool.query(
+    `SELECT t.id AS trajectory_id, truth.trajectory_seed, truth.behavior_model_version
+         FROM public.parent_enrollments pe
+         LEFT JOIN public.students s ON s.parent_enrollment_id = pe.id AND s.tutor_id::text = $2::text
+         LEFT JOIN public.specialist_sandbox_trajectories t
+           ON t.student_id = s.id AND t.tutor_id = s.tutor_id
+          AND t.tutor_assignment_id = $1 AND t.bank_key = $3 AND t.bank_version = $4 AND t.status = 'active'
+         LEFT JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id = t.id
+        WHERE pe.assigned_tutor_id::text = $2::text AND pe.is_sandbox_account = true
+          AND pe.status::text IN ('awaiting_tutor_acceptance','assigned','proposal_sent','session_booked','report_received','confirmed')`,
+    [input.tutorAssignmentId, input.tutorId, input.bankKey, input.bankVersion],
+  );
+  if (!result.rows.length || result.rows.some(row => row.trajectory_id && (!row.trajectory_seed || ![1, 2].includes(Number(row.behavior_model_version))))) {
+    return "unavailable";
+  }
+  return sandboxPrerequisiteRosterCapacity({
+    activeSeeds: result.rows.filter(row => row.trajectory_id && Number(row.behavior_model_version) === 2).map(row => String(row.trajectory_seed)),
+    uninitializedStudents: result.rows.filter(row => !row.trajectory_id).length,
+  });
 }
 
 export async function getSandboxCapabilityReadiness(input: {
@@ -1606,11 +1698,54 @@ export async function getSandboxCapabilityReadiness(input: {
     };
   }
 
-  return readinessFor({
-    tutorAssignmentId: input.tutorAssignmentId,
-    tutorId: input.tutorId,
-    bank,
-  });
+  const readiness = await readinessFor({ ...input, bank });
+  if (!("qualification" in readiness) || !readiness.qualification) return readiness;
+  // This is route availability, not a prediction of hidden student conduct.
+  // Do not issue prescriptions or expose truth, seeds, or exact future checks.
+  let prerequisiteRouteAvailability: {
+    status: "available" | "unavailable";
+    bookedTrainingStudents: number;
+    eligiblePhaseStudents: number;
+    missingTimerStudents: number;
+    rosterCapacity: SandboxPrerequisiteRosterCapacity;
+  } = { status: "unavailable", bookedTrainingStudents: 0, eligiblePhaseStudents: 0, missingTimerStudents: 0, rosterCapacity: "unavailable" };
+  if (readiness.qualification.sourceStatus === "available") {
+    try {
+      const result = await pool.query(
+        `SELECT t.student_id, t.specialist_phase, t.active_topic_key, t.specialist_route
+           FROM public.specialist_sandbox_trajectories t
+           JOIN public.students s ON s.id = t.student_id AND s.tutor_id = t.tutor_id
+           JOIN public.parent_enrollments pe ON pe.id = s.parent_enrollment_id AND pe.is_sandbox_account = true
+          WHERE t.tutor_assignment_id = $1 AND t.tutor_id = $2
+            AND t.bank_key = $3 AND t.bank_version = $4 AND t.status = 'active'
+            AND EXISTS (SELECT 1 FROM public.scheduled_sessions b
+                        WHERE b.student_id::text = t.student_id::text AND b.tutor_id::text = t.tutor_id::text
+                          AND b.type = 'training' AND b.status IN ('confirmed', 'ready', 'live'))`,
+        [input.tutorAssignmentId, input.tutorId, bank.bankKey, bank.bankVersion],
+      );
+      let eligiblePhaseStudents = 0, missingTimerStudents = 0;
+      for (const row of result.rows) {
+        if (row.specialist_route !== "normal_training" || !row.active_topic_key) continue;
+        if (row.specialist_phase === "Structured Execution") {
+          eligiblePhaseStudents++;
+        } else if (row.specialist_phase === "Controlled Discomfort" || row.specialist_phase === "Time Pressure Stability") {
+          const timer = await loadLatestTpsTimerContract({
+            studentId: String(row.student_id), topic: String(row.active_topic_key), queryClient: pool,
+          });
+          if (timer) eligiblePhaseStudents++;
+          else missingTimerStudents++;
+        }
+      }
+      const rosterCapacity = await getSandboxPrerequisiteRosterCapacity({
+        ...input, bankKey: bank.bankKey, bankVersion: bank.bankVersion,
+      });
+      prerequisiteRouteAvailability = { status: "available", bookedTrainingStudents: result.rows.length,
+        eligiblePhaseStudents, missingTimerStudents, rosterCapacity };
+    } catch (error) {
+      console.warn("Sandbox prerequisite route availability could not be read", error);
+    }
+  }
+  return { ...readiness, qualification: { ...readiness.qualification, prerequisiteRouteAvailability } };
 }
 
 async function loadRepOutcomes(input: {

@@ -1,3 +1,4 @@
+import { registerTestAccountRoutes } from "./routes/testAccounts";
 import "dotenv/config";
 import express, { type Express } from "express";
 import cors from "cors";
@@ -83,6 +84,7 @@ async function initializeApp(): Promise<Express> {
 
   registerEvidenceCompleteDiagnosisRoutes(app);
   registerTpsTimingRoutes(app);
+  registerTestAccountRoutes(app);
   registerCapabilityEngineRoutes(app);
   registerSandboxSimulationRoutes(app);
   registerSandboxEnvironmentRoutes(app);
