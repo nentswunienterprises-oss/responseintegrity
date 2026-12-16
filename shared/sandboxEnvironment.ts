@@ -13,6 +13,7 @@ import {
 } from "./responseIntegrityDrillRegistry";
 import {
   TRAINING_INHERITED_RESCUE_SIGNAL_FIELD,
+  TRAINING_INHERITED_RESCUE_SIGNAL_OPTIONS,
   TRAINING_INTERVENTION_FIELD,
   TRAINING_PREREQUISITE_SENTINEL_FIELD,
   getTrainingPrerequisiteSentinelDefinition,
@@ -491,7 +492,9 @@ export function projectSandboxOutcomeToCurrentTrainingContract(
         const dimension = getTrainingObservationDefinitionV2(field.dimensionId as TrainingDimensionId);
         const label = resolved.field.optionLabels?.[resolved.optionIndex];
         const status = normalizeStatus(canonical.evidenceStatus);
-        const detail = status === "observed"
+        const detail = status === "observed" && field.dimensionId === "time.pace" && resolved.evidenceClass === "breakdown"
+          ? "The student panicked or rushed uncontrollably; deliberate pace control was lost."
+          : status === "observed"
           ? (label && (resolved.field.optionDetails?.[label] ||
               dimension?.options.find(option => option.label === label)?.detail))
           : (DIAGNOSIS_OBSERVATION_MATRIX[field.dimensionId as DiagnosisDimensionId]
@@ -503,6 +506,17 @@ export function projectSandboxOutcomeToCurrentTrainingContract(
         return `${dimension?.label || field.observationQuestion}: ${detail}`;
       })
     : [];
+
+  // Rescue-seeking is independently scored in TPS. It must be observable in
+  // the issued response rather than inferred from pace, silence, or completion.
+  if (behaviorModelVersion === 2 && definition.phase === "Time Pressure Stability" &&
+      definition.canonicalInheritedRescueSignal !== undefined) {
+    const rescue = TRAINING_INHERITED_RESCUE_SIGNAL_OPTIONS.find(
+      option => option.id === definition.canonicalInheritedRescueSignal,
+    );
+    if (!rescue) throw new Error("Sandbox response has unknown rescue behavior.");
+    observationDetails.push(`Help-seeking during the timed attempt: ${rescue.detail}`);
+  }
 
   const continuityTags = new Set(definition.emitsContinuityTags || []);
   if (auditedTrajectoryClass === "breakdown") {

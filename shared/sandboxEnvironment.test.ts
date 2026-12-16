@@ -1058,7 +1058,7 @@ test("all four Training phases evaluate V4 rep-specific Sandbox observations wit
 
 
 test("V2 renders 231 credible outcomes and excludes all invented not-observed encounters while V1 is unchanged", () => {
-  assert.equal(SANDBOX_BEHAVIOR_NARRATIVE_VERSION, 5);
+  assert.equal(SANDBOX_BEHAVIOR_NARRATIVE_VERSION, 6);
   const seen = new Map<string, string>();
   const counts: Record<string, number> = {};
   for (const trainingPhase of [
@@ -1173,6 +1173,39 @@ test("V2 renders 231 credible outcomes and excludes all invented not-observed en
     phase:"Clarity",setId:"clarity.identification",
     outcomeKey:"clarity.identification.rep_1.pattern_7",repNumber:1,
   }),null,"V2 may not author a missing-observation incident");
+});
+
+test("V2 TPS describes every independently scored help-seeking response without changing truth", () => {
+  const phase = "Time Pressure Stability" as const;
+  const setId = "time_pressure.structure_under_timer";
+  const sourceSet = getDrillSchemaDefinitionByVersion("training", phase, 1)!.sets.find(s => s.setId === setId)!;
+  const descriptions = {
+    none: "worked without asking for reassurance, the next step, or help",
+    isolated: "made one brief request for reassurance or help",
+    repeated: "repeatedly asked for correctness confirmation",
+    not_observed: "did not make rescue-seeking meaningfully observable",
+    confounded: "prevented clean interpretation of rescue-seeking",
+  } as const;
+  for (const [rescue, description] of Object.entries(descriptions)) {
+    const original: SandboxOutcomeDefinition = {
+      key: `${setId}.rep_1.pattern_5`, version: 1, phase, setId, repNumber: 1,
+      studentBehavior: "Historical behavior remains immutable.", trajectoryClass: "breakdown", weight: 1,
+      canonicalInheritedRescueSignal: rescue as keyof typeof descriptions,
+      canonicalObservations: Object.fromEntries(sourceSet.fields.map(field => [field.fieldKey, {
+        optionId: `${getRepPurposeId(sourceSet,0)}.${field.dimensionId}.option_1`,
+        evidenceStatus: "observed" as const,
+      }])),
+    };
+    const before = structuredClone(original);
+    const projected = projectSandboxOutcomeToCurrentTrainingContract(original, 1, 2);
+    assert.ok(projected.studentBehavior.includes(description), rescue + " is scored but not observable");
+    assert.ok(projected.studentBehavior.includes("panicked or rushed uncontrollably"),
+      "Panic pacing must be distinguishable from uneven pacing with retained activity");
+    assert.equal(projected.canonicalInheritedRescueSignal, rescue);
+    assert.deepEqual(original, before, "Rendering may not change authored truth or history");
+    assert.ok(!projectSandboxOutcomeToCurrentTrainingContract(original, 1, 1).studentBehavior
+      .includes("Help-seeking during the timed attempt:"), "Historical V1 rendering stays unchanged");
+  }
 });
 
 test("V2 does not grade an unrequested prerequisite check after conditional execution", () => {
