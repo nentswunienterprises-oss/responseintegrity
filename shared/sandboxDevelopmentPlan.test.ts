@@ -227,3 +227,33 @@ test('native Diagnosis establishes the missing profile phases through observed p
   assert.equal(decision.placementPhase,profile==='pressure_fragile'?'Time Pressure Stability':'Structured Execution',JSON.stringify(decision));
  }
 });
+
+test('coverage targeting preserves consolidation and intermediate recovery',()=>{
+ const phase='Structured Execution',set=getDrillSchemaDefinition('training',phase).sets.find(s=>!s.modelingOnly)!;
+ const candidates=outcomesFor(phase,set.setId,1);
+ for(const profile of SANDBOX_BEHAVIOR_PROFILE_IDS_V1) {
+  const seed=seedFor(profile);
+  const tags=migrateSandboxDevelopmentTags({tags:[],topic:'test topic',phase,completedLessons:2});
+  for(const previous of ['supported','breakdown'] as const) {
+   const context={canonicalPhase:phase,canonicalStability:'High' as const,prescribedPhase:phase,
+    setId:set.setId,repNumber:1,sequenceNumber:1,behaviorModelVersion:2 as const,continuityTags:tags,
+    previousTrajectoryClass:previous,developmentTopicKey:'test topic',developmentRepIndex:0,
+    developmentCoverageTarget:'prerequisite' as const,developmentBankKey:'sandbox_stateful_environment',developmentBankVersion:4};
+   const selected=selectSandboxOutcome({seed,outcomes:candidates,context});
+   assert.equal(selected.trajectoryClass,previous==='breakdown'?'near_stable':'supported');
+   assert.equal(selected.key,selectSandboxOutcome({seed,outcomes:candidates,context:{...context,developmentCoverageTarget:undefined}}).key);
+  }
+ }
+});
+
+test('coverage targeting can prefer a distinct authored check within a scheduled challenge class',()=>{
+ const phase='Structured Execution',set=getDrillSchemaDefinition('training',phase).sets.find(s=>!s.modelingOnly)!;
+ const candidates=outcomesFor(phase,set.setId,1);
+ const breakdown=candidates.find(o=>o.trajectoryClass==='breakdown')!;
+ const seed=seedFor('fast_recovery');
+ const context={canonicalPhase:phase,canonicalStability:'Medium' as const,prescribedPhase:phase,
+  setId:set.setId,repNumber:1,sequenceNumber:1,behaviorModelVersion:2 as const,continuityTags:[marker],
+  developmentTopicKey:'test topic',developmentRepIndex:0,developmentCoverageTarget:'prerequisite' as const,
+  developmentBankKey:'sandbox_stateful_environment',developmentBankVersion:4};
+ assert.equal(selectSandboxOutcome({seed,outcomes:candidates,context}).key,breakdown.key);
+});
