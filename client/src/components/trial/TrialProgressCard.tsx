@@ -37,9 +37,9 @@ export function TrialProgressCard({
             <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-amber-900">Trial Validation</p>
             <Badge className="border-amber-200 bg-amber-100 text-amber-900">0/2 families placed</Badge>
           </div>
-          <p className="text-lg font-semibold text-foreground">Preparation is complete. The governed Trial case is waiting to open.</p>
+          <p className="text-lg font-semibold text-foreground">Trial mode is active and ready for qualified family assignments.</p>
           <p className="text-sm text-muted-foreground">
-            A COO must open the case and place two distinct families. Certification cannot be issued by training completion alone.
+            This Specialist has no Sandbox students assigned. The COO can place two qualified Trial families when available. Certification still requires completed Trial evidence and an explicit decision.
           </p>
         </div>
       </Card>
