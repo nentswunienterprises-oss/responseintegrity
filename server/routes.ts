@@ -27647,6 +27647,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
   );
 
   app.get(
+    "/api/td/tutors/:tutorId/trial-case",
+    isAuthenticated,
+    requireRole(["td"]),
+    async (req: Request, res: Response) => {
+      try {
+        const tutorId = String(req.params.tutorId || "").trim();
+        const assignment = await storage.getTutorAssignment(tutorId);
+        const pod = assignment?.podId ? await storage.getPod(assignment.podId) : null;
+        if (!pod || pod.tdId !== String((req as any).dbUser.id)) {
+          return res.status(403).json({ message: "Specialist is outside your assigned Pod" });
+        }
+        if (isEmergencyDbMode()) {
+          return res.json({ unavailable: true, reason: "temporarily_unavailable", mode: null, case: null, pathway: null });
+        }
+        const [mode, trialCase, pathway] = await Promise.all([
+          getTutorCertificationMode(tutorId),
+          getOpenTrialCaseForTutor(tutorId),
+          getSpecialistDevelopmentPathway(tutorId),
+        ]);
+        res.json({ mode, case: trialCase, pathway });
+      } catch (error) {
+        console.error("Error loading TD Specialist Trial case:", error);
+        res.status(500).json({ message: "Failed to load Trial validation progress" });
+      }
+    },
+  );
+
+  app.get(
     "/api/coo/tutors/:tutorId/trial-case",
     isAuthenticated,
     requireRole(["coo"]),
