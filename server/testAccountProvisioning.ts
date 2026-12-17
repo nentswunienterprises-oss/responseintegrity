@@ -10,7 +10,7 @@ import { fixtureQualificationEvents, testAccountControllerEnabled, type FixtureD
 import { loadTutorOnboardingDocument, TUTOR_ONBOARDING_DOCUMENTS } from "./tutorOnboardingDocuments";
 
 export type TestAccountRequest = { requestId: string; role: TestAccountRole; state: string; label: string; email: string; password: string };
-const synthetic = "Synthetic test setup — not observed performance or acceptance evidence";
+const synthetic = "Synthetic test setup: not observed performance or acceptance evidence";
 const json = (v: unknown) => JSON.stringify(v);
 const past = (days: number, now: Date) => new Date(now.getTime() - days * 86400000).toISOString();
 
