@@ -5,6 +5,7 @@ import { createSandboxEvidenceDossierHandler } from "../sandboxEvidenceDossier";
 import { getSpecialistCapabilityTrainingState } from "../capabilitySequencing";
 import { getSandboxCapabilityReadiness } from "../sandboxEnvironment";
 import { getLatestSandboxReadinessAssessment } from "../sandboxReadiness";
+import { getPracticalCompletionStatus } from "../capabilityPracticalEvidence";
 import { createCooSandboxQualificationReview, createTdSandboxQualificationReview } from "../sandboxQualificationReview";
 import { getSpecialistDevelopmentPathway } from "../specialistDevelopmentPathway";
 import { getTrialCaseById } from "../trialCertification";
@@ -93,6 +94,7 @@ function deriveCurrentStage(input: {
   operationalMode: string;
   latestSandboxDecision?: string | null;
   sandboxPracticalsReady?: boolean;
+  practicalsComplete?: boolean;
   trial: any | null;
 }) {
   const mode = String(input.operationalMode || "").trim().toLowerCase();
@@ -119,7 +121,7 @@ function deriveCurrentStage(input: {
     String(input.latestSandboxDecision || "").toLowerCase() === "passed" &&
     input.sandboxPracticalsReady === true
   ) {
-    return "practicals";
+    return input.practicalsComplete === true ? "trial_ready" : "practicals";
   }
 
   if (mode === "sandbox") return "sandbox";
@@ -157,10 +159,15 @@ async function loadDevelopmentSummaryForAssignment(assignment: any) {
     ? String(trialIdResult.rows[0].id)
     : null;
   const trial = trialId ? await getTrialCaseById(trialId) : null;
+  const practicalCompletion = String(assignment.operational_mode || "").toLowerCase() === "sandbox" &&
+    String(latestSandboxAssessment?.decision || "").toLowerCase() === "passed" && sandboxReadiness.practicalsReady === true
+      ? await getPracticalCompletionStatus(String(assignment.id), tutorId)
+      : null;
   const currentStage = deriveCurrentStage({
     operationalMode: String(assignment.operational_mode || ""),
     latestSandboxDecision: latestSandboxAssessment?.decision || null,
     sandboxPracticalsReady: sandboxReadiness.practicalsReady === true,
+    practicalsComplete: practicalCompletion?.readyForTrial === true,
     trial,
   });
 
@@ -322,10 +329,15 @@ async function loadSpecialistDevelopmentRecordPayload(tutorId: string) {
       latestAttemptByKey[String(assessment.assessmentKey)] || null,
   }));
 
+  const practicalCompletion = String(assignment.operational_mode || "").toLowerCase() === "sandbox" &&
+    String(latestSandboxAssessment?.decision || "").toLowerCase() === "passed" && sandboxReadiness.practicalsReady === true
+      ? await getPracticalCompletionStatus(String(assignment.id), tutorId)
+      : null;
   const currentStage = deriveCurrentStage({
     operationalMode: String(assignment.operational_mode || ""),
     latestSandboxDecision: latestSandboxAssessment?.decision || null,
     sandboxPracticalsReady: sandboxReadiness.practicalsReady === true,
+    practicalsComplete: practicalCompletion?.readyForTrial === true,
     trial,
   });
 
