@@ -946,10 +946,12 @@ export default function TutorPod() {
           {students.length === 0 ? (
             <Card className="rounded-2xl border border-primary/15 bg-background p-10 text-center shadow-sm sm:p-12">
               <div className="mx-auto max-w-xl space-y-3">
-                <p className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">Roster Empty</p>
-                <h3 className="text-xl font-semibold tracking-[-0.01em] text-foreground">No Students Assigned</h3>
+                <p className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">{specialistOperationalMode === "trial" ? "Trial Mode" : "Roster Empty"}</p>
+                <h3 className="text-xl font-semibold tracking-[-0.01em] text-foreground">{specialistOperationalMode === "trial" ? "Awaiting Trial Families" : "No Students Assigned"}</h3>
                 <p className="text-sm text-muted-foreground">
-                  Once students are assigned, this roster becomes the operating layer for onboarding, conditioning, reports, and progress review.
+                  {specialistOperationalMode === "trial"
+                    ? "There are no Sandbox students in Trial mode. Qualified Trial families will appear here after governed assignment."
+                    : "Once students are assigned, this roster becomes the operating layer for onboarding, conditioning, reports, and progress review."}
                 </p>
               </div>
             </Card>
@@ -961,7 +963,8 @@ export default function TutorPod() {
                   <div key={student.id} className="w-full xl:w-[calc(50%-1.25rem)]">
                     <StudentCard
                       student={student}
-                      operationalMode={(assignment as any).operationalMode || "training"}
+                      operationalMode={specialistOperationalMode}
+                      trialProgress={trialCaseData?.case?.placements.find((placement) => placement.studentId === student.id)?.progress}
                       setSelectedStudentId={setSelectedStudentId}
                       setSelectedStudentName={setSelectedStudentName}
                       setIdentitySheetOpen={setIdentitySheetOpen}
