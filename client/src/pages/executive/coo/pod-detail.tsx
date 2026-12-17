@@ -1086,9 +1086,9 @@ export default function PodDetail() {
               <p className="text-xs sm:text-sm font-medium text-muted-foreground uppercase">Pod Operating Model</p>
               <div className="mt-3 space-y-3">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm text-muted-foreground">Commercial Type</span>
+                  <span className="text-sm text-muted-foreground">Pod type</span>
                   <Badge variant="outline">
-                    {(currentPod as Pod).podType === "paid" ? "Paid" : "Training"}
+                    {(currentPod as Pod).podType === "trial" ? "Trial" : (currentPod as Pod).podType === "paid" ? "Paid" : "Training"}
                   </Badge>
                 </div>
                 <div className="flex items-start justify-between gap-3">
