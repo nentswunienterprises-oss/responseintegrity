@@ -45,6 +45,7 @@ import {
   TUTOR_BATTLE_TEST_PHASES,
 } from "@shared/battleTesting";
 import type { Pod, TutorAssignment, User } from "@shared/schema";
+import type { TrialCaseOverview } from "@shared/trialCertification";
 
 interface PodOverviewData {
   pod: Pod;
@@ -851,6 +852,13 @@ function TDTutorStudentsSection({
   onViewTopicConditioning,
   onViewCommunication,
 }: TDTutorStudentsSectionProps) {
+  const isTrialMode = String(operationalMode || "").toLowerCase() === "trial";
+  const { data: trialPayload } = useQuery<{ case: TrialCaseOverview | null }>({
+    queryKey: [`/api/td/tutors/${tutorId}/trial-case`],
+    enabled: !!tutorId && isTrialMode,
+    refetchInterval: 15000,
+  });
+  const trialCase = trialPayload?.case || null;
   const { data: students, isLoading } = useQuery<StudentActionRecord[]>({
     queryKey: [`/api/td/tutors/${tutorId}/students`],
     enabled: !!tutorId,
@@ -858,7 +866,9 @@ function TDTutorStudentsSection({
     refetchOnWindowFocus: true,
   });
 
-  const activeStudentCount = students?.length || fallbackStudentCount || 0;
+  const activeStudentCount = isTrialMode
+    ? trialCase?.familyPlacementCount ?? students?.length ?? fallbackStudentCount ?? 0
+    : students?.length || fallbackStudentCount || 0;
   const [expandedStudentActions, setExpandedStudentActions] = useState<Record<string, boolean>>({});
 
   return (
@@ -870,7 +880,7 @@ function TDTutorStudentsSection({
             Drill down into the students currently assigned to {tutorName}.
           </p>
         </div>
-        <Badge variant="outline">{activeStudentCount} students</Badge>
+        <Badge variant="outline">{isTrialMode ? `${activeStudentCount}/2 Trial families` : `${activeStudentCount} students`}</Badge>
       </div>
 
       {/* Students List */}
@@ -882,11 +892,14 @@ function TDTutorStudentsSection({
           </div>
         ) : !students || students.length === 0 ? (
           <p className="text-sm text-muted-foreground py-3 text-center bg-muted/30 rounded-lg">
-            No students assigned to this tutor yet
+            {isTrialMode
+              ? "No Sandbox students are assigned in Trial mode. This Specialist is ready for qualified Trial family assignments."
+              : "No students assigned to this tutor yet"}
           </p>
         ) : (
           <div className="space-y-3">
             {students.map((student) => {
+              const trialPlacement = trialCase?.placements.find((placement) => placement.studentId === student.id);
               const initials = student.name
                 .split(" ")
                 .map((n: string) => n[0])
@@ -911,7 +924,15 @@ function TDTutorStudentsSection({
                         <Badge variant="secondary" className="text-xs">
                           {student.grade || "No grade"}
                         </Badge>
+                        {isTrialMode ? (
+                          <Badge variant="outline" className="text-xs">Trial Family</Badge>
+                        ) : null}
                       </div>
+                      {isTrialMode ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Trial progress: {trialPlacement?.progress.qualifyingSessionCount ?? 0}/{trialPlacement?.progress.requiredSessionCount ?? 9} qualifying sessions
+                        </p>
+                      ) : null}
                     </div>
                   </div>
 
