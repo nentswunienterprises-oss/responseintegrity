@@ -38,7 +38,7 @@ export const roleEnum = pgEnum("role", [
   "cto",
   "cmo",
 ]);
-export const podTypeEnum = pgEnum("pod_type", ["training", "paid"]);
+export const podTypeEnum = pgEnum("pod_type", ["training", "paid", "trial"]);
 export const vehicleEnum = pgEnum("vehicle", ["4_seater", "5_seater", "6_seater"]);
 export const phaseEnum = pgEnum("phase", ["foundation", "scale_test"]);
 export const podStatusEnum = pgEnum("pod_status", ["active", "completed"]);
