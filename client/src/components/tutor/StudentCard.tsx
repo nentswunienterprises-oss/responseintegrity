@@ -228,6 +228,7 @@ function inferReportedSymptoms({ struggleAreas, parentMotivation }) {
 export function StudentCard({
   student,
   operationalMode = "training",
+  trialProgress,
   setSelectedStudentId,
   setSelectedStudentName,
   setIdentitySheetOpen,
@@ -315,28 +316,36 @@ export function StudentCard({
   const sandboxPackage = isSandboxStudent
     ? resolveTrainingPackageProgressSummary(trainingSessionsData?.monthlyQuota)
     : null;
-  const progressAvailable = !isSandboxStudent || sandboxPackage !== null;
+  const isTrialStudent = String(operationalMode || "").toLowerCase() === "trial" || Boolean(trialProgress);
+  const trialQualifyingSessions = Math.max(0, Number(trialProgress?.qualifyingSessionCount ?? 0));
+  const progressAvailable = isTrialStudent || !isSandboxStudent || sandboxPackage !== null;
   const quotaSnapshot = student.parentInfo?.monthlyQuota || student.monthlyQuota || null;
-  const progressLabel = isSandboxStudent ? "Current Package" : "Program Progress";
-  const progressTotal = isSandboxStudent
-    ? sandboxPackage?.sessionQuota ?? 1
-    : Math.max(1, Number(quotaSnapshot?.session_quota ?? 8));
+  const progressLabel = isTrialStudent ? "Trial Sessions" : isSandboxStudent ? "Current Package" : "Program Progress";
+  const progressTotal = isTrialStudent
+    ? Math.max(1, Number(trialProgress?.requiredSessionCount ?? 9))
+    : isSandboxStudent
+      ? sandboxPackage?.sessionQuota ?? 1
+      : Math.max(1, Number(quotaSnapshot?.session_quota ?? 8));
   const countedProgramProgress = (() => {
     const completedSessions = Math.max(0, Number(student.sessionProgress || 0));
     return completedSessions > 0 ? (((completedSessions - 1) % progressTotal) + 1) : 0;
   })();
-  const sessionProgress = isSandboxStudent
-    ? sandboxPackage?.sessionsUsed ?? 0
-    : quotaSnapshot
-      ? Math.max(0, Number(quotaSnapshot.sessions_used ?? 0))
-      : countedProgramProgress;
-  const sessionsRemaining = isSandboxStudent
-    ? sandboxPackage?.sessionsRemaining ?? 0
-    : quotaSnapshot
-      ? Math.max(0, Number(quotaSnapshot.sessions_remaining ?? progressTotal))
-      : sessionProgress === 0
-        ? progressTotal
-        : Math.max(0, progressTotal - sessionProgress);
+  const sessionProgress = isTrialStudent
+    ? trialQualifyingSessions
+    : isSandboxStudent
+      ? sandboxPackage?.sessionsUsed ?? 0
+      : quotaSnapshot
+        ? Math.max(0, Number(quotaSnapshot.sessions_used ?? 0))
+        : countedProgramProgress;
+  const sessionsRemaining = isTrialStudent
+    ? Math.max(0, progressTotal - sessionProgress)
+    : isSandboxStudent
+      ? sandboxPackage?.sessionsRemaining ?? 0
+      : quotaSnapshot
+        ? Math.max(0, Number(quotaSnapshot.sessions_remaining ?? progressTotal))
+        : sessionProgress === 0
+          ? progressTotal
+          : Math.max(0, progressTotal - sessionProgress);
   const unavailablePackageCopy = trainingSessionsError
     ? "Package balance could not be loaded."
     : trainingSessionsData
@@ -823,12 +832,14 @@ export function StudentCard({
         {workflow?.proposalAccepted && (
           <div className="space-y-3">
             <div className="ri-student-info-card rounded-xl border border-primary/20 bg-muted/20 px-4 py-3">
-              <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Program Progress</p>
+              <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">{isTrialStudent ? "Trial Qualification" : "Program Progress"}</p>
               <p className="mt-2 text-2xl font-semibold text-foreground tabular-nums">
                 {progressAvailable
-                  ? isSandboxStudent
-                    ? `${sessionProgress} of ${progressTotal} sessions used`
-                    : `${sessionProgress} of ${progressTotal}`
+                  ? isTrialStudent
+                    ? `${sessionProgress} of ${progressTotal} qualifying sessions`
+                    : isSandboxStudent
+                      ? `${sessionProgress} of ${progressTotal} sessions used`
+                      : `${sessionProgress} of ${progressTotal}`
                   : "Package status unavailable"}
               </p>
             </div>
@@ -842,7 +853,7 @@ export function StudentCard({
             ) : null}
             <p className="text-xs text-muted-foreground">
               {progressAvailable
-                ? `${sessionsRemaining} ${isSandboxStudent ? "package " : ""}session${sessionsRemaining === 1 ? "" : "s"} remaining`
+                ? `${sessionsRemaining} ${isTrialStudent ? "qualifying " : isSandboxStudent ? "package " : ""}session${sessionsRemaining === 1 ? "" : "s"} remaining`
                 : unavailablePackageCopy}
             </p>
             {/* --- END TOPIC SUMMARY ROW --- */}
