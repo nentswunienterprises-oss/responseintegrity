@@ -953,6 +953,14 @@ async function getTutorSandboxReadiness(tutorId: string) {
   };
 }
 
+async function findNotTrialReadySpecialists(tutorIds: string[]) {
+  const checks = await Promise.all(tutorIds.map(async (tutorId) => {
+    const pathway = await getSpecialistDevelopmentPathway(tutorId);
+    return pathway?.currentStage === "trial_ready" ? null : tutorId;
+  }));
+  return checks.filter((tutorId): tutorId is string => Boolean(tutorId));
+}
+
 async function createPortableTutorAssignment(tutorId: string, podId: string) {
   const assignment = await storage.createTutorAssignment({
     tutorId,
@@ -22695,6 +22703,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const approvedTutors = await storage.getApprovedTutors();
           const approvedTutorIds = new Set(approvedTutors.map(t => t.id));
 
+          // Trial Pods only accept Specialists who have reached the governed Trial-ready stage.
+          if (data.podType === "trial") {
+            const notTrialReady = await findNotTrialReadySpecialists(tutorIds);
+            if (notTrialReady.length > 0) {
+              return res.status(400).json({ message: "Trial Pods can only include Trial-ready Specialists", invalidTutors: notTrialReady });
+            }
+          }
+
           // Validate all tutorIds are pod-eligible
           const invalidTutors = tutorIds.filter(id => !approvedTutorIds.has(id));
           if (invalidTutors.length > 0) {
@@ -23439,6 +23455,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
 
         // Get current assignments
+        const pod = await storage.getPod(podId);
+        if (!pod) return res.status(404).json({ message: "Pod not found" });
         const currentAssignments = await storage.getTutorAssignmentsByPod(podId);
         const totalTutors = currentAssignments.length + tutorIds.length;
 
@@ -23447,6 +23465,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(400).json({ 
             message: `Pod would exceed maximum of ${MAX_TUTORS_PER_POD} tutors (current: ${currentAssignments.length}, adding: ${tutorIds.length})`
           });
+        }
+
+        // Trial Pods only accept Specialists who have reached the governed Trial-ready stage.
+        if (pod.podType === "trial") {
+          const notTrialReady = await findNotTrialReadySpecialists(tutorIds);
+          if (notTrialReady.length > 0) {
+            return res.status(400).json({ message: "Trial Pods can only include Trial-ready Specialists", invalidTutors: notTrialReady });
+          }
         }
 
         // Validate all tutors are pod-eligible
@@ -23563,8 +23589,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     async (req: Request, res: Response) => {
       try {
         const approvedTutors = await storage.getApprovedTutors();
-        console.log("👥 Pod-eligible tutors:", approvedTutors.map((t: any) => ({ id: t.id, name: t.name })));
-        res.json(approvedTutors);
+        const podEligibleTutors = String(req.query.podType || "").toLowerCase() === "trial"
+          ? (await Promise.all(approvedTutors.map(async (tutor: any) => {
+              const pathway = await getSpecialistDevelopmentPathway(tutor.id);
+              return pathway?.currentStage === "trial_ready" ? tutor : null;
+            }))).filter(Boolean)
+          : approvedTutors;
+        console.log("👥 Pod-eligible tutors:", podEligibleTutors.map((t: any) => ({ id: t.id, name: t.name })));
+        res.json(podEligibleTutors);
       } catch (error) {
         console.error("Error fetching approved tutors:", error);
         res.status(500).json({ message: "Failed to fetch approved tutors" });
