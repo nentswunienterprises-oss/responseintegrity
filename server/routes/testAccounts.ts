@@ -52,8 +52,17 @@ export function registerTestAccountRoutes(app: Express) {
   app.post("/api/coo/test-accounts/assign-trial-specialists", isAuthenticated, requireCoo, async (req, res) => {
     if (!testAccountControllerEnabled()) return res.status(404).json({ message: "Not found" });
     const parsed = z.object({ podId: z.string().uuid(), tutorIds: z.array(z.string().uuid()).min(1).max(12) }).strict().safeParse(req.body);
-    if (!parsed.success || new Set(parsed.data?.tutorIds || []).size !== parsed.data?.tutorIds.length) {
+    if (!parsed.success) {
       return res.status(400).json({ message: "Choose one or more valid Trial-ready test Specialists." });
+    }
+    if (new Set(parsed.data.tutorIds).size !== parsed.data.tutorIds.length) {
+      return res.status(400).json({ message: "Choose each Trial-ready test Specialist only once." });
+    }
+    let approvedIds: Set<string>;
+    try {
+      approvedIds = new Set((await storage.getApprovedTutors()).map((tutor: any) => String(tutor.id)));
+    } catch {
+      return res.status(503).json({ message: "Specialist eligibility could not be checked." });
     }
     const client = await pool.connect();
     try {
@@ -74,7 +83,6 @@ export function registerTestAccountRoutes(app: Express) {
         await client.query("ROLLBACK");
         return res.status(400).json({ message: "A Trial Pod can have up to 12 Specialists." });
       }
-      const approvedIds = new Set((await storage.getApprovedTutors()).map((tutor: any) => String(tutor.id)));
       for (const tutorId of parsed.data.tutorIds) {
         if (!approvedIds.has(tutorId) || await getOpenTrialCaseForTutor(tutorId)) {
           throw Object.assign(new Error("This test Specialist is no longer eligible for a Trial Pod."), { status: 409 });
