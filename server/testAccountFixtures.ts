@@ -29,7 +29,6 @@ export async function loadTestAccountFixture(db: FixtureDb, userId: string, assi
       `SELECT f.* FROM private.test_account_fixtures f JOIN public.users u ON u.id=f.user_id
        WHERE f.user_id=$1 AND f.status='ready' AND f.preset_version=1
          AND u.email = f.email AND u.role::text=f.role
-         AND u.email LIKE 'test-%@proof.responseintegrity.co.za'
          AND ($2::text IS NULL OR f.assignment_id=$2)
        LIMIT 1`, [userId, assignmentId || null]);
     return (result.rows[0] || null) as TestAccountFixture | null;
