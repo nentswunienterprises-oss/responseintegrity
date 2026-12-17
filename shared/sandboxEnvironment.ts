@@ -86,6 +86,30 @@ export type SandboxOutcomeDefinition = {
   challengeCapabilities?: SandboxCapabilityLayer[];
 };
 
+function withObservableInheritedRescueSignal(
+  definition: SandboxOutcomeDefinition,
+  behaviorModelVersion: 1 | 2,
+): SandboxOutcomeDefinition {
+  if (behaviorModelVersion !== 2 || definition.phase !== "Time Pressure Stability") {
+    return definition;
+  }
+
+  const signalBehavior: Record<TrainingInheritedRescueSignal, string> = {
+    none: "During the timed attempt, the student did not ask for reassurance, correctness confirmation, the next step, or help.",
+    isolated: "During the timed attempt, the student made one brief request for reassurance or help, then returned to the work without asking again.",
+    repeated: "During the timed attempt, the student repeatedly asked for reassurance, correctness confirmation, the next step, or help.",
+    not_observed: "This timed opportunity did not make rescue-seeking behavior observable.",
+    confounded: "An interruption or task mismatch prevented a clear reading of whether the student sought rescue.",
+  };
+  const signal = definition.canonicalInheritedRescueSignal;
+  if (!signal) return definition;
+
+  return {
+    ...definition,
+    studentBehavior: `${definition.studentBehavior}\n\n${signalBehavior[signal]}`,
+  };
+}
+
 /**
  * Eligibility for AUTHORING the next Sandbox rep. It must never be used to
  * reinterpret or edit previously stored V1 evidence. V1's scripted
@@ -260,7 +284,7 @@ export function projectSandboxOutcomeToCurrentTrainingContract(
 ): SandboxOutcomeDefinition {
   const currentSchema = getDrillSchemaDefinition("training", definition.phase);
   if (sourceTrainingSchemaVersion === currentSchema.schemaVersion) {
-    return definition;
+    return withObservableInheritedRescueSignal(definition, behaviorModelVersion);
   }
 
   const sourceSchema = getDrillSchemaDefinitionByVersion(
@@ -525,7 +549,7 @@ export function projectSandboxOutcomeToCurrentTrainingContract(
     }));
   });
 
-  return {
+  return withObservableInheritedRescueSignal({
     ...definition,
     studentBehavior: [auditedStudentBehavior || definition.studentBehavior, ...observationDetails].join("\n\n"),
     canonicalObservations,
@@ -543,7 +567,7 @@ export function projectSandboxOutcomeToCurrentTrainingContract(
           ? definition.canonicalInheritedRescueSignal : undefined,
       } : {}),
     } : {}),
-  };
+  }, behaviorModelVersion);
 }
 
 export function validateSandboxOutcomeDefinition(definition: SandboxOutcomeDefinition) {

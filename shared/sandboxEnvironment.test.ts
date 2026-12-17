@@ -1058,7 +1058,7 @@ test("all four Training phases evaluate V4 rep-specific Sandbox observations wit
 
 
 test("V2 renders 231 credible outcomes and excludes all invented not-observed encounters while V1 is unchanged", () => {
-  assert.equal(SANDBOX_BEHAVIOR_NARRATIVE_VERSION, 5);
+  assert.equal(SANDBOX_BEHAVIOR_NARRATIVE_VERSION, 6);
   const seen = new Map<string, string>();
   const counts: Record<string, number> = {};
   for (const trainingPhase of [
@@ -1173,6 +1173,35 @@ test("V2 renders 231 credible outcomes and excludes all invented not-observed en
     phase:"Clarity",setId:"clarity.identification",
     outcomeKey:"clarity.identification.rep_1.pattern_7",repNumber:1,
   }),null,"V2 may not author a missing-observation incident");
+});
+
+test("V2 TPS student responses expose the inherited rescue behavior the Specialist must classify", () => {
+  const phase = "Time Pressure Stability" as const;
+  const setId = "time_pressure.structure_under_timer";
+  const sourceSchema = getDrillSchemaDefinition("training", phase);
+  const signalNarratives = {
+    none: "did not ask for reassurance, correctness confirmation, the next step, or help",
+    isolated: "made one brief request for reassurance or help",
+    repeated: "repeatedly asked for reassurance, correctness confirmation, the next step, or help",
+  } as const;
+
+  for (const [signal, narrative] of Object.entries(signalNarratives)) {
+    const projected = projectSandboxOutcomeToCurrentTrainingContract({
+      key: `${setId}.rep_1.pattern_1`,
+      version: 1,
+      phase,
+      setId,
+      repNumber: 1,
+      studentBehavior: "The timed attempt begins and the student starts work.",
+      canonicalObservations: {},
+      canonicalInheritedRescueSignal: signal as keyof typeof signalNarratives,
+      trajectoryClass: "breakdown",
+      weight: 1,
+    }, sourceSchema.schemaVersion, 2);
+
+    assert.ok(projected.studentBehavior.includes(narrative), `${signal} behavior was hidden from the Specialist`);
+    assert.ok(!projected.studentBehavior.includes(`canonicalInheritedRescueSignal: ${signal}`));
+  }
 });
 
 test("V2 does not grade an unrequested prerequisite check after conditional execution", () => {
