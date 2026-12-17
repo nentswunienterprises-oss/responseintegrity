@@ -646,18 +646,24 @@ export default function SpecialistSandboxSimulation({
       );
       return response.json() as Promise<DiagnosisResult>;
     },
-    onSuccess: async (result) => {
+    onSuccess: (result) => {
       setLastDiagnosisResult(result);
       setDiagnosisSelections({});
       setDiagnosisSupportEvent("none");
-      await Promise.all([
+      // The saved probe is already acknowledged by the mutation response. Keep
+      // the UI from remaining in its pending state while the history view
+      // finishes refreshing; the environment query still updates the next
+      // prescribed probe in the background.
+      void Promise.all([
         queryClient.invalidateQueries({
           queryKey: ["sandbox-environment", tutorAssignmentId, studentId],
         }),
         queryClient.invalidateQueries({
           queryKey: ["sandbox-environment-history", tutorAssignmentId, studentId],
         }),
-      ]);
+      ]).catch((error) => {
+        console.error("Failed to refresh Sandbox re-diagnosis after saving evidence.", error);
+      });
     },
   });
 
