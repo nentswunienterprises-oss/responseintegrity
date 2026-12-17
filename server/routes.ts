@@ -953,11 +953,18 @@ async function getTutorSandboxReadiness(tutorId: string) {
   };
 }
 
+async function isTrialReadySpecialist(tutorId: string) {
+  const [mode, trialCase] = await Promise.all([
+    getTutorCertificationMode(tutorId),
+    getOpenTrialCaseForTutor(tutorId),
+  ]);
+  return mode === "trial" && trialCase === null;
+}
+
 async function findNotTrialReadySpecialists(tutorIds: string[]) {
-  const checks = await Promise.all(tutorIds.map(async (tutorId) => {
-    const pathway = await getSpecialistDevelopmentPathway(tutorId);
-    return pathway?.currentStage === "trial_ready" ? null : tutorId;
-  }));
+  const checks = await Promise.all(tutorIds.map(async (tutorId) =>
+    await isTrialReadySpecialist(tutorId) ? null : tutorId
+  ));
   return checks.filter((tutorId): tutorId is string => Boolean(tutorId));
 }
 
@@ -23590,10 +23597,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const approvedTutors = await storage.getApprovedTutors();
         const podEligibleTutors = String(req.query.podType || "").toLowerCase() === "trial"
-          ? (await Promise.all(approvedTutors.map(async (tutor: any) => {
-              const pathway = await getSpecialistDevelopmentPathway(tutor.id);
-              return pathway?.currentStage === "trial_ready" ? tutor : null;
-            }))).filter(Boolean)
+          ? (await Promise.all(approvedTutors.map(async (tutor: any) =>
+              await isTrialReadySpecialist(tutor.id) ? tutor : null
+            ))).filter(Boolean)
           : approvedTutors;
         console.log("👥 Pod-eligible tutors:", podEligibleTutors.map((t: any) => ({ id: t.id, name: t.name })));
         res.json(podEligibleTutors);
