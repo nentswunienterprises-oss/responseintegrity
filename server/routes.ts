@@ -4375,8 +4375,8 @@ async function getParentBillingModel(parentId: string) {
   return {
     data: {
       onboardingType,
-      affiliateCode: data?.affiliate_code || null,
-      affiliateType: data?.affiliate_type || null,
+      affiliateCode: parent?.affiliate_code || null,
+      affiliateType: parent?.affiliate_type || null,
     },
     error,
   };
