@@ -30,6 +30,21 @@ export function resolveEntryType(parent: any): EntryType | null {
   return value === "pilot" || value === "commercial" || value === "pending" ? value : null;
 }
 
+/**
+ * Demand review applies to real new-flow parent applications. Explicit Sandbox
+ * enrollments and proven version-0 enrollments retain their established service
+ * route even when the parent account still carries the generic pending value.
+ */
+export function resolveParentBillingEntryType(parent: any, enrollment: any): EntryType | null {
+  const parentEntry = resolveEntryType(parent);
+  const isSandbox = enrollment?.is_sandbox_account === true;
+  const flowVersion = enrollment?.demand_flow_version;
+  const isLegacy = flowVersion === 0 || flowVersion === "0";
+
+  if (!isSandbox && !isLegacy) return parentEntry;
+  return parentEntry === "pilot" || parentEntry === "commercial" ? parentEntry : "commercial";
+}
+
 export const PARENT_QUALIFICATION_SECTIONS = [
   "parentExperience",
   "supportPreferences",

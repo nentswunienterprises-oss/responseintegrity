@@ -25,7 +25,7 @@ test("missing and invalid scheduled timestamps cannot launch as upcoming lessons
   assert.equal(isScheduledTrainingSessionUpcoming("not-a-date", now), false);
 });
 
-test("Sandbox launch eligibility follows dual confirmation, not the scheduled timestamp", () => {
+test("Sandbox launch eligibility follows dual confirmation and remaining quota, not scheduled timestamps", () => {
   const sessions = [
     { id: "superseded-confirmed", status: "confirmed", scheduled_time: "2026-10-02T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: true },
     { id: "completed", status: "completed", scheduled_time: "2026-10-29T13:00:00.000Z", parent_confirmed: true, tutor_confirmed: true },
@@ -37,11 +37,11 @@ test("Sandbox launch eligibility follows dual confirmation, not the scheduled ti
 
   assert.deepEqual(
     getLaunchableSandboxTrainingSessions(sessions).map((session) => session.id),
-    ["past-confirmed-after-completion", "future-confirmed"],
+    ["superseded-confirmed", "past-confirmed-after-completion", "future-confirmed"],
   );
   assert.deepEqual(
     getLaunchableSandboxTrainingSessions(sessions, 1).map((session) => session.id),
-    ["past-confirmed-after-completion"],
+    ["superseded-confirmed"],
   );
   assert.deepEqual(getLaunchableSandboxTrainingSessions(sessions, 0), []);
   // The ordinary Training eligibility predicate remains time-bound.

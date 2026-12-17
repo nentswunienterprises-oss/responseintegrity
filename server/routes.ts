@@ -2,7 +2,7 @@ import { confidentialReference, ensurePrivateBucket, createConfidentialDownloadH
 import { captureDemandParent } from "./demandCapture";
 import { normalizeScheduledInstant, normalizeScheduledTimeZone } from "./bookingTimezone";
 import { registerDemandProductionRoutes } from "./demandProduction";
-import { demandAssignmentBlock, resolveEntryType } from "../shared/demandProduction";
+import { demandAssignmentBlock, resolveParentBillingEntryType } from "../shared/demandProduction";
 import { updateDiagnosisProposalSnapshotPackage } from "@shared/diagnosisProposalCopy";
 import type { Express, Request, Response } from "express";
 import { v4 as uuidv4 } from "uuid";
@@ -4328,21 +4328,10 @@ async function getParentBillingModel(parentId: string) {
 
       const parent = parentResult.rows[0] || null;
       const enrollment = enrollmentResult.rows[0] || null;
-      let onboardingType = resolveEntryType(parent);
-      const enrollmentEntryType = resolveEntryType(enrollment);
-      const isSandboxEnrollment = Boolean(enrollment?.is_sandbox_account);
-      const isLegacyEnrollment = Number(enrollment?.demand_flow_version) === 0;
-
       // Emergency/local Proof must derive billing authority from the same
       // direct database as the authenticated session. Sandbox and proven
       // pre-migration enrollments are outside the Demand Production review gate.
-      if (isSandboxEnrollment || isLegacyEnrollment) {
-        if (enrollmentEntryType === "pilot" || enrollmentEntryType === "commercial") {
-          onboardingType = enrollmentEntryType;
-        } else if (!onboardingType || onboardingType === "pending") {
-          onboardingType = "commercial";
-        }
-      }
+      const onboardingType = resolveParentBillingEntryType(parent, enrollment);
 
       return {
         data: {
@@ -4364,26 +4353,33 @@ async function getParentBillingModel(parentId: string) {
     }
   }
 
-  const { data, error } = await supabase
-    .from("parents")
-    .select("onboarding_type, affiliate_code, affiliate_type")
-    .eq("user_id", parentId)
-    .maybeSingle();
+  const [parentResult, enrollmentResult] = await Promise.all([
+    supabase
+      .from("parents")
+      .select("onboarding_type, affiliate_code, affiliate_type")
+      .eq("user_id", parentId)
+      .maybeSingle(),
+    supabase
+      .from("parent_enrollments")
+      .select("demand_flow_version, is_sandbox_account")
+      .eq("user_id", parentId)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
 
-  let onboardingType = resolveEntryType(data);
-  // Preserve the former commercial fallback only for a proven pre-migration enrollment.
-  if (!data && !error) {
-    const legacy = await supabase.from("parent_enrollments").select("id")
-      .eq("user_id", parentId).eq("demand_flow_version", 0).limit(1).maybeSingle();
-    if (legacy.error) return { data: { onboardingType: null, affiliateCode: null, affiliateType: null }, error: legacy.error };
-    if (legacy.data) onboardingType = "commercial";
-  }
+  const parent = parentResult.data;
+  const enrollment = enrollmentResult.data;
+  const error = parentResult.error || enrollmentResult.error;
+  // Sandbox and proven pre-migration families use their established service
+  // paths; only real new-flow parent applications require Demand review.
+  const onboardingType = resolveParentBillingEntryType(parent, enrollment);
 
   return {
     data: {
       onboardingType,
-      affiliateCode: data?.affiliate_code || null,
-      affiliateType: data?.affiliate_type || null,
+      affiliateCode: parent?.affiliate_code || null,
+      affiliateType: parent?.affiliate_type || null,
     },
     error,
   };
