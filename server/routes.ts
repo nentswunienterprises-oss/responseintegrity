@@ -958,7 +958,7 @@ async function isTrialReadySpecialist(tutorId: string) {
     getTutorCertificationMode(tutorId),
     getOpenTrialCaseForTutor(tutorId),
   ]);
-  return mode === "trial" && trialCase === null;
+  return mode === "trial" && !trialCase;
 }
 
 async function findNotTrialReadySpecialists(tutorIds: string[]) {
