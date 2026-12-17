@@ -1204,6 +1204,45 @@ test("V2 TPS student responses expose the inherited rescue behavior the Speciali
   }
 });
 
+test("unmet Recovery coverage surfaces an authored breakdown on an eligible existing V4 trajectory", () => {
+  const trainingSchema = getDrillSchemaDefinition("training", "Structured Execution");
+  const trainingSet = trainingSchema.sets.find(candidate => !candidate.modelingOnly)!;
+  const candidates = (["supported", "near_stable", "conditional", "breakdown"] as const)
+    .map((trajectoryClass, index) => ({
+      key: "recovery-target-" + index,
+      version: 1,
+      phase: "Structured Execution" as const,
+      setId: trainingSet.setId,
+      repNumber: 1,
+      studentBehavior: "The authored response is visible to the Specialist.",
+      trajectoryClass,
+      weight: 1,
+      canonicalObservations: {},
+    }));
+  const selected = selectSandboxOutcome({
+    seed: "identity-v1-1",
+    outcomes: candidates,
+    context: {
+      canonicalPhase: "Structured Execution",
+      canonicalStability: "High",
+      prescribedPhase: "Structured Execution",
+      setId: trainingSet.setId,
+      repNumber: 1,
+      sequenceNumber: 19,
+      behaviorModelVersion: 2,
+      continuityTags: ["sandbox-development-plan:v1", "sandbox-development-lessons:fractions:Structured%20Execution:2"],
+      developmentTopicKey: "fractions",
+      developmentRepIndex: 0,
+      developmentCoverageTarget: "recovery",
+      developmentBankKey: "sandbox_stateful_environment",
+      developmentBankVersion: 4,
+    },
+  });
+
+  assert.equal(selected.trajectoryClass, "breakdown");
+  assert.ok(candidates.some(candidate => candidate.key === selected.key));
+});
+
 test("V2 does not grade an unrequested prerequisite check after conditional execution", () => {
   const phase = "Structured Execution" as const;
   const setId = "structured_execution.required_structure";

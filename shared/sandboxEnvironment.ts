@@ -144,7 +144,7 @@ export type SandboxOutcomeSelectionContext = {
   developmentRepIndex?: number;
   /** Server-owned targets expose authored evidence opportunities; they never
    * change observation grading or progression authority. */
-  developmentCoverageTarget?: "prerequisite";
+  developmentCoverageTarget?: "prerequisite" | "recovery";
   developmentBankKey?: string;
   developmentBankVersion?: number;
   seenPrerequisiteOpportunityKeys?: string[];
@@ -788,6 +788,26 @@ export function selectSandboxOutcome(input: {
         // the normal observation and evidence checks.
         const score = (item: SandboxOutcomeDefinition) => -Math.log(sandboxDevelopmentDraw([
           "sandbox-coverage-prerequisite-v1", input.seed,
+          input.context.sequenceNumber, item.key, item.version,
+        ].join(":"))) / Math.max(0.05, item.weight);
+        return [...eligible].sort((a, b) => score(a) - score(b) || a.key.localeCompare(b.key))[0];
+      }
+    }
+    if (input.context.developmentCoverageTarget === "recovery" &&
+        input.context.behaviorModelVersion === 2 &&
+        input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
+        input.context.developmentBankVersion === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankVersion) {
+      // Surface an authored breakdown on an existing trajectory when the
+      // assignment still needs Recovery coverage. State-compatible outcome
+      // filtering has already run; this changes exposure only. The ordinary
+      // evaluator still requires a later supported response and exact
+      // Specialist evidence before the session can count.
+      const breakdowns = plausible.filter(item => item.trajectoryClass === "breakdown");
+      if (breakdowns.length) {
+        const unseen = breakdowns.filter(item => !(input.context.recentOutcomeKeys || []).includes(item.key));
+        const eligible = unseen.length ? unseen : breakdowns;
+        const score = (item: SandboxOutcomeDefinition) => -Math.log(sandboxDevelopmentDraw([
+          "sandbox-coverage-recovery-v1", input.seed,
           input.context.sequenceNumber, item.key, item.version,
         ].join(":"))) / Math.max(0.05, item.weight);
         return [...eligible].sort((a, b) => score(a) - score(b) || a.key.localeCompare(b.key))[0];

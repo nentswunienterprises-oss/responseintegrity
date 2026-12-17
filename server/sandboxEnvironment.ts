@@ -1797,6 +1797,9 @@ async function planNextRep(input: {
   const prerequisiteRequirement = qualification?.coverageRequirements
     .find((requirement: { key: string; met: boolean }) =>
       requirement.key === "situation:prerequisite");
+  const recoveryRequirement = qualification?.coverageRequirements
+    .find((requirement: { key: string; met: boolean }) =>
+      requirement.key === "situation:recovery");
   const targetPrerequisiteOpportunity = hasSandboxDevelopmentPlan(input.bundle.truth.continuity_tags) &&
     isSandboxDevelopmentPlanEligible({
       bankKey: input.bank.bankKey,
@@ -1806,6 +1809,19 @@ async function planNextRep(input: {
     phase !== "Clarity" &&
     qualification?.sourceStatus === "available" &&
     prerequisiteRequirement != null && !prerequisiteRequirement.met;
+  const currentSessionTurns = recoveryRequirement && !recoveryRequirement.met
+    ? await loadCurrentSessionTurns(input.bundle)
+    : [];
+  const targetRecoveryOpportunity = hasSandboxDevelopmentPlan(input.bundle.truth.continuity_tags) &&
+    isSandboxDevelopmentPlanEligible({
+      bankKey: input.bank.bankKey,
+      bankVersion: input.bank.bankVersion,
+      behaviorModelVersion: input.bundle.truth.behavior_model_version,
+    }) &&
+    phase !== "Clarity" &&
+    qualification?.sourceStatus === "available" &&
+    recoveryRequirement != null && !recoveryRequirement.met &&
+    !currentSessionTurns.some(turn => turn.outcome.trajectoryClass === "breakdown");
   let seenPrerequisiteOpportunityKeys: string[] = [];
   if (targetPrerequisiteOpportunity) {
     const seen = await pool.query(
@@ -1837,7 +1853,9 @@ async function planNextRep(input: {
       previousTrajectoryClass: input.bundle.truth.previous_trajectory_class,
       behaviorModelVersion: input.bundle.truth.behavior_model_version,
       continuityTags: input.bundle.truth.continuity_tags,
-      developmentCoverageTarget: targetPrerequisiteOpportunity ? "prerequisite" : undefined,
+      developmentCoverageTarget: targetPrerequisiteOpportunity
+        ? "prerequisite"
+        : targetRecoveryOpportunity ? "recovery" : undefined,
       developmentBankKey: input.bank.bankKey,
       developmentBankVersion: input.bank.bankVersion,
       seenPrerequisiteOpportunityKeys,
