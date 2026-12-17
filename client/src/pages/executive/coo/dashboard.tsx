@@ -296,7 +296,7 @@ export default function COODashboard() {
     const vehicle = (pod as any).vehicle || '4_seater';
     const tdId = (pod as any).td_id || pod.tdId;
     const operatingOverview = podOperatingOverview.find((entry: any) => entry.podId === pod.id);
-    const typeDisplay = podType === 'training' ? 'Training' : 'Paid';
+    const typeDisplay = podType === 'trial' ? 'Trial' : podType === 'training' ? 'Training' : 'Paid';
     const vehicleDisplay = vehicle.replace('_', '-').replace('seater', 'Seater');
     const assignedTD = tdId ? tds.find((td: any) => td.id === tdId) : null;
 
@@ -748,8 +748,8 @@ export default function COODashboard() {
                                   </div>
                                 </div>
                                 <div className="flex justify-between">
-                                  <span className="font-medium">Vehicle:</span>
-                                  <span className="text-muted-foreground">{vehicleDisplay}</span>
+                                  <span className="font-medium">{podType === "trial" ? "Student assignment:" : "Vehicle:"}</span>
+                                  <span className="text-muted-foreground">{podType === "trial" ? "No Sandbox students" : vehicleDisplay}</span>
                                 </div>
                                 <div className="flex justify-between">
                                   <span className="font-medium">TD Assigned:</span>
@@ -796,7 +796,7 @@ export default function COODashboard() {
                 const tdId = (pod as any).td_id || pod.tdId;
                 const operatingOverview = podOperatingOverview.find((entry: any) => entry.podId === pod.id);
                 // Format display values
-                const typeDisplay = podType === 'training' ? 'Training' : 'Paid';
+                const typeDisplay = podType === 'trial' ? 'Trial' : podType === 'training' ? 'Training' : 'Paid';
                 const vehicleDisplay = vehicle.replace('_', '-').replace('seater', 'Seater');
                 // Find TD name if assigned
                 const assignedTD = tdId ? tds.find((td: any) => td.id === tdId) : null;
@@ -836,8 +836,8 @@ export default function COODashboard() {
                             </div>
                           </div>
                           <div className="flex justify-between">
-                            <span className="font-medium">Vehicle:</span>
-                            <span className="text-muted-foreground">{vehicleDisplay}</span>
+                            <span className="font-medium">{podType === "trial" ? "Student assignment:" : "Vehicle:"}</span>
+                            <span className="text-muted-foreground">{podType === "trial" ? "No Sandbox students" : vehicleDisplay}</span>
                           </div>
                           <div className="flex justify-between">
                             <span className="font-medium">TD Assigned:</span>
