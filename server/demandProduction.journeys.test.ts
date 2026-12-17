@@ -4,6 +4,7 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import { createDemandDatabase, serveDemandDatabase } from './testing/demandDatabase';
+import { resolveParentBillingEntryType } from '../shared/demandProduction';
 
 test('real HTTP signup → Gateway → qualification → handover → assignment → proposal → service journeys', async (t) => {
   const { db } = await createDemandDatabase();
@@ -253,4 +254,12 @@ test('real HTTP signup → Gateway → qualification → handover → assignment
   });
 
   if(process.env.RI_DEMAND_PROOF_OUTPUT) await writeFile(process.env.RI_DEMAND_PROOF_OUTPUT,JSON.stringify(evidence,null,2)+'\n');
+});
+
+test('qualification and entry review remains limited to real new-flow parents', () => {
+  assert.equal(resolveParentBillingEntryType({ onboarding_type: 'pending' }, { is_sandbox_account: false, demand_flow_version: 1 }), 'pending');
+  assert.equal(resolveParentBillingEntryType({ onboarding_type: 'pending' }, { is_sandbox_account: true, demand_flow_version: 1 }), 'commercial');
+  assert.equal(resolveParentBillingEntryType({ onboarding_type: 'commercial' }, { is_sandbox_account: true, demand_flow_version: 1 }), 'commercial');
+  assert.equal(resolveParentBillingEntryType({ onboarding_type: 'pilot' }, { is_sandbox_account: false, demand_flow_version: 0 }), 'pilot');
+  assert.equal(resolveParentBillingEntryType({ onboarding_type: 'pending' }, { is_sandbox_account: false, demand_flow_version: null }), 'pending');
 });
