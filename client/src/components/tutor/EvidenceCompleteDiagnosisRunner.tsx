@@ -397,6 +397,9 @@ export default function EvidenceCompleteDiagnosisRunner() {
     useState<DiagnosisSupportEvent>("none");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [sandboxSimulationLoading, setSandboxSimulationLoading] = useState(false);
+  const [sandboxSimulationLoadError, setSandboxSimulationLoadError] =
+    useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opportunityStarted, setOpportunityStarted] = useState(false);
   const [executionFinished, setExecutionFinished] = useState(false);
@@ -474,14 +477,29 @@ export default function EvidenceCompleteDiagnosisRunner() {
       probeId: nextProbe.id,
     });
     const headers = await authHeaders();
-    const response = await fetch(
-      `${API_URL}/api/tutor/sandbox-live-evidence?${params.toString()}`,
-      {
-        headers,
-        credentials: "include",
-        cache: "no-store",
-      },
-    );
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 20_000);
+    let response: Response;
+    try {
+      response = await fetch(
+        `${API_URL}/api/tutor/sandbox-live-evidence?${params.toString()}`,
+        {
+          headers,
+          credentials: "include",
+          cache: "no-store",
+          signal: controller.signal,
+        },
+      );
+    } catch (fetchError) {
+      if (controller.signal.aborted) {
+        throw new Error(
+          "The opportunity was saved, but preparing the next Sandbox response timed out. Retry loading it; the saved evidence is preserved.",
+        );
+      }
+      throw fetchError;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(
@@ -804,6 +822,27 @@ export default function EvidenceCompleteDiagnosisRunner() {
     : null;
   const opportunityNumber =
     apiState?.opportunityNumber || (apiState?.probeHistory.length || 0) + 1;
+  const retrySandboxSimulationLoad = async () => {
+    if (!runId || !runtimeAuthority || !apiState?.nextProbe) return;
+    setSandboxSimulationLoading(true);
+    setSandboxSimulationLoadError(null);
+    try {
+      const simulation = await loadSandboxSimulation({
+        runtime: runtimeAuthority,
+        id: runId,
+        state: apiState,
+      });
+      setSandboxSimulation(simulation);
+    } catch (simulationError) {
+      setSandboxSimulationLoadError(
+        simulationError instanceof Error
+          ? simulationError.message
+          : "The next Sandbox response could not be prepared. Retry loading it; the saved evidence is preserved.",
+      );
+    } finally {
+      setSandboxSimulationLoading(false);
+    }
+  };
   const currentTimingMode = apiState?.timingAuthority?.mode || "none";
   const passiveReplacementStorageKey =
     runId && currentProbe
@@ -1287,15 +1326,9 @@ export default function EvidenceCompleteDiagnosisRunner() {
         ...apiState.probeHistory,
         result,
       ]);
-      const nextSimulation = runtimeAuthority
-        ? await loadSandboxSimulation({
-            runtime: runtimeAuthority,
-            id: runId,
-            state: nextState,
-          })
-        : null;
       setApiState(nextState);
-      setSandboxSimulation(nextSimulation);
+      setSandboxSimulation(null);
+      setSandboxSimulationLoadError(null);
       setObservations({});
       setSupportEvent("none");
       setOpportunityStarted(false);
@@ -1313,6 +1346,34 @@ export default function EvidenceCompleteDiagnosisRunner() {
         window.sessionStorage.removeItem(storageKey);
       }
       window.scrollTo({ top: 0, behavior: "smooth" });
+
+      // The diagnosis POST above is the durable commit. Do not keep the saved
+      // opportunity looking unsaved while the next simulated response loads.
+      if (
+        !nextState.finalized &&
+        runtimeAuthority?.operationalMode === "sandbox" &&
+        runtimeAuthority.assignmentId &&
+        nextState.nextProbe
+      ) {
+        setSubmitting(false);
+        setSandboxSimulationLoading(true);
+        try {
+          const nextSimulation = await loadSandboxSimulation({
+            runtime: runtimeAuthority,
+            id: runId,
+            state: nextState,
+          });
+          setSandboxSimulation(nextSimulation);
+        } catch (simulationError) {
+          setSandboxSimulationLoadError(
+            simulationError instanceof Error
+              ? simulationError.message
+              : "The opportunity was saved, but the next Sandbox response could not be prepared. Retry loading it; the saved evidence is preserved.",
+          );
+        } finally {
+          setSandboxSimulationLoading(false);
+        }
+      }
     } catch (submitError) {
       setError(
         submitError instanceof Error
@@ -1450,6 +1511,38 @@ export default function EvidenceCompleteDiagnosisRunner() {
           : decision?.stability === "High"
             ? "The decisive clean behavior was near-stable: the capability was substantially present and usable, but not fully clean. That is stronger than conditional or breakdown evidence, so the starting stability is High rather than Medium or Low."
             : null;
+
+  if (
+    runtimeAuthority?.operationalMode === "sandbox" &&
+    currentProbe &&
+    sandboxSimulation?.probeId !== currentProbe.id
+  ) {
+    return (
+      <main className="min-h-screen bg-background px-4 py-12">
+        <section className="mx-auto max-w-3xl space-y-4 rounded-2xl border bg-card p-8">
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+            Opportunity {opportunityNumber} is saved
+          </p>
+          <h1 className="text-2xl font-semibold">{currentProbe.label}</h1>
+          <p className="text-sm text-muted-foreground">
+            {sandboxSimulationLoading
+              ? "Preparing the next simulated response…"
+              : sandboxSimulationLoadError ||
+                "The next simulated response is not ready yet."}
+          </p>
+          {!sandboxSimulationLoading && (
+            <button
+              type="button"
+              className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-muted/50"
+              onClick={() => void retrySandboxSimulationLoad()}
+            >
+              Retry loading response
+            </button>
+          )}
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="min-h-screen bg-background px-4 py-8 sm:px-6">

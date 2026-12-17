@@ -229,6 +229,20 @@ test("Sandbox diagnosis keeps the evidence-native runner and projects private si
   );
 });
 
+test("saved diagnosis evidence is acknowledged before the next Sandbox response is loaded", () => {
+  const saveAndPrefetch = evidenceDiagnosisRunnerSource.slice(
+    evidenceDiagnosisRunnerSource.indexOf("const nextState = await postHistory(runId"),
+    evidenceDiagnosisRunnerSource.indexOf("} catch (submitError)", evidenceDiagnosisRunnerSource.indexOf("const nextState = await postHistory(runId")),
+  );
+  assert.match(saveAndPrefetch, /setApiState\(nextState\)/);
+  assert.match(saveAndPrefetch, /setSubmitting\(false\);[\s\S]*await loadSandboxSimulation/);
+  assert.match(evidenceDiagnosisRunnerSource, /new AbortController\(\)/);
+  assert.match(evidenceDiagnosisRunnerSource, /preparing the next Sandbox response timed out/i);
+  assert.match(evidenceDiagnosisRunnerSource, /Opportunity \{opportunityNumber\} is saved/);
+  assert.match(evidenceDiagnosisRunnerSource, /Retry loading response/);
+  assert.match(evidenceDiagnosisRunnerSource, /retrySandboxSimulationLoad/);
+});
+
 test("Sandbox Handover stays on the live Handover runner and records one observation at a time", () => {
   assert.match(
     liveRunnerSource,
