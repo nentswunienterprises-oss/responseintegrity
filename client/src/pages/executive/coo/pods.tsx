@@ -36,10 +36,14 @@ import type { Pod, User } from "@shared/schema";
 const MAX_SPECIALISTS_PER_POD = 12;
 
 function formatPodType(value?: string | null) {
-  return String(value || "").toLowerCase() === "paid" ? "Paid" : "Training";
+  const type = String(value || "").toLowerCase();
+  if (type === "trial") return "Trial";
+  if (type === "paid") return "Paid";
+  return "Training";
 }
 
-function formatStudentCapacity(value?: string | null) {
+function formatStudentCapacity(value?: string | null, podType?: string | null) {
+  if (String(podType || "").toLowerCase() === "trial") return "No Sandbox students";
   if (value === "6_seater") return "6 students per Specialist";
   if (value === "5_seater") return "5 students per Specialist";
   return "4 students per Specialist";
@@ -270,7 +274,7 @@ export default function COOPods() {
                         Operating model
                       </p>
                       <p className="mt-1 text-sm text-muted-foreground">
-                        Set the Pod type and the maximum student load carried by each Specialist.
+                        Set the Pod type and its operating rules. Trial Pods receive qualified Trial family placements separately from Sandbox students.
                       </p>
                     </div>
 
@@ -289,31 +293,38 @@ export default function COOPods() {
                           <SelectContent>
                             <SelectItem value="training">Training</SelectItem>
                             <SelectItem value="paid">Paid</SelectItem>
+                            <SelectItem value="trial">Trial</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
 
-                      <div className="space-y-2">
-                        <Label htmlFor="vehicle">Student capacity per Specialist</Label>
-                        <Select
-                          value={formData.vehicle}
-                          onValueChange={(value) =>
-                            setFormData({ ...formData, vehicle: value })
-                          }
-                        >
-                          <SelectTrigger id="vehicle" data-testid="select-vehicle">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="4_seater">4 students per Specialist</SelectItem>
-                            <SelectItem value="5_seater">5 students per Specialist</SelectItem>
-                            <SelectItem value="6_seater">6 students per Specialist</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <p className="text-xs text-muted-foreground">
-                          A Pod can hold up to {MAX_SPECIALISTS_PER_POD} Specialists.
-                        </p>
-                      </div>
+                      {formData.podType === "trial" ? (
+                        <div className="flex items-center border border-amber-500/30 bg-amber-500/5 p-4 text-sm text-muted-foreground">
+                          Trial Pods have zero Sandbox students. Qualified Trial families are placed through the governed Trial assignment flow. A Pod can hold up to {MAX_SPECIALISTS_PER_POD} Specialists.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <Label htmlFor="vehicle">Student capacity per Specialist</Label>
+                          <Select
+                            value={formData.vehicle}
+                            onValueChange={(value) =>
+                              setFormData({ ...formData, vehicle: value })
+                            }
+                          >
+                            <SelectTrigger id="vehicle" data-testid="select-vehicle">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="4_seater">4 students per Specialist</SelectItem>
+                              <SelectItem value="5_seater">5 students per Specialist</SelectItem>
+                              <SelectItem value="6_seater">6 students per Specialist</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <p className="text-xs text-muted-foreground">
+                            A Pod can hold up to {MAX_SPECIALISTS_PER_POD} Specialists.
+                          </p>
+                        </div>
+                      )}
                     </div>
                   </section>
 
@@ -475,7 +486,7 @@ export default function COOPods() {
                             {(pod as any).pod_name || pod.podName}
                           </h3>
                           <p className="mt-1 text-xs text-muted-foreground">
-                            {formatPodType(podType)} · {formatStudentCapacity(vehicle)}
+                            {formatPodType(podType)} · {formatStudentCapacity(vehicle, podType)}
                           </p>
                         </div>
                       </div>
