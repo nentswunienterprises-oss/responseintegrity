@@ -148,7 +148,7 @@ function formatDevelopmentNextAction(stage: string | null | undefined, pathway: 
     return "Establish Sandbox development coverage. This unlocks the remaining Deep Dives; RI-OS Retention and Application and final graduation come afterward.";
   }
   if (value === "practicals") return "Complete Prepare, Execute and Evidence for the assigned Practicals."; 
-  if (value === "trial_ready") return "Practicals are approved. Open Trial when ready."; 
+  if (value === "trial_ready") return "Trial mode is active with no Sandbox students. Await qualified Trial family assignments."; 
   if (value === "trial") return "Complete the two-family Trial evidence window and outcome reviews."; 
   if (value === "certification") return "Complete the remaining certification review decisions."; 
   if (value === "certified_live") return "Certified Live. Continue operating under the RI-OS evidence standard."; 
