@@ -2050,8 +2050,19 @@ function TutorStudentsSection({
     refetchOnWindowFocus: true,
   });
 
-  const activeStudentCount = students?.length || studentCount || 0;
-  const tutorAtCapacity = activeStudentCount >= maxStudentsPerTutor;
+  const isTrialMode = String(operationalMode || "").toLowerCase() === "trial";
+  const { data: trialPayload } = useQuery<{ case: TrialCaseOverview | null }>({
+    queryKey: [`/api/coo/tutors/${tutorId}/trial-case`],
+    enabled: !!tutorId && isTrialMode,
+    refetchInterval: 15000,
+  });
+  const trialCase = trialPayload?.case || null;
+  const activeStudentCount = isTrialMode
+    ? trialCase?.familyPlacementCount ?? students?.length ?? studentCount ?? 0
+    : students?.length || studentCount || 0;
+  const tutorAtCapacity = isTrialMode
+    ? activeStudentCount >= 2
+    : activeStudentCount >= maxStudentsPerTutor;
   const provisionFreshSandboxAccountMutation = useMutation({
     mutationFn: async () =>
       apiRequest(
@@ -2087,7 +2098,7 @@ function TutorStudentsSection({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline">{activeStudentCount}/{maxStudentsPerTutor}</Badge>
+          <Badge variant="outline">{isTrialMode ? `${activeStudentCount}/2 Trial families` : `${activeStudentCount}/${maxStudentsPerTutor}`}</Badge>
           {String(operationalMode || "").toLowerCase() === "sandbox" ? (
             <Button
               size="sm"
@@ -2131,6 +2142,8 @@ function TutorStudentsSection({
         ) : (
           <div className="space-y-3">
             {students.map((student: any) => {
+              const trialPlacement = trialCase?.placements.find((placement) => placement.studentId === student.id);
+              const isTrialStudent = isTrialMode || Boolean(student.isTrialAssignment);
               const initials = student.name
                 .split(" ")
                 .map((n: string) => n[0])
@@ -2183,11 +2196,15 @@ function TutorStudentsSection({
                         Parent: {student.parentName || "Unknown"}
                         {student.parentEmail ? ` • ${student.parentEmail}` : ""}
                       </p>
-                      {student.sessionProgress !== undefined && (
+                      {isTrialStudent ? (
+                        <p className="text-xs text-muted-foreground mt-1">
+                          Trial progress: {trialPlacement?.progress.qualifyingSessionCount ?? 0}/{trialPlacement?.progress.requiredSessionCount ?? 9} qualifying sessions
+                        </p>
+                      ) : student.sessionProgress !== undefined ? (
                         <p className="text-xs text-muted-foreground mt-1">
                           Sessions this cycle: {((student.sessionProgress || 0) % 8) || (student.sessionProgress % 8 === 0 && student.sessionProgress > 0 ? 8 : 0)}/8
                         </p>
-                      )}
+                      ) : null}
                       {student.enrollmentStatus ? (
                         <p className="text-xs text-muted-foreground mt-1">
                           Enrollment state: {student.enrollmentStatus}
