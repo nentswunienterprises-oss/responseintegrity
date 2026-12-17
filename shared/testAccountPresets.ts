@@ -4,7 +4,7 @@ export const SPECIALIST_TEST_STATES = [
   { key: "remaining_deep_dives", label: "Complete Development Coverage: remaining Deep Dives unfinished", mode: "sandbox", next: "Complete remaining Deep Dives", prerequisites: ["Transformation qualification", "Development Coverage"] },
   { key: "sandbox_graduation", label: "Complete Deep Dives: final Sandbox graduation unfinished", mode: "sandbox", next: "Complete the eight-session final graduation run", prerequisites: ["Transformation qualification", "Development Coverage", "All remaining Deep Dives"] },
   { key: "practicals_ready", label: "Sandbox graduated: Practicals-ready", mode: "sandbox", next: "Complete Practicals", prerequisites: ["All Deep Dives", "Development Coverage", "Eight clean phase-balanced sessions", "Test TD readiness approval"] },
-  { key: "trial_ready", label: "Trial-ready", mode: "sandbox", next: "Open Trial", prerequisites: ["Sandbox graduation", "Three approved Practicals", "Test TD Practicals completion approval"] },
+  { key: "trial_ready", label: "Trial-ready", mode: "trial", next: "Receive qualified Trial family assignments", prerequisites: ["Sandbox graduation", "Three approved Practicals", "Test TD Practicals completion approval", "No Sandbox students assigned"] },
   { key: "certification", label: "Certification", mode: "trial", next: "Review the certification decision", prerequisites: ["Practicals complete", "Two test Trial families", "Nine sessions per family", "Required reports, feedback and positive reviews"] },
   { key: "certified_live", label: "Certified Live", mode: "certified_live", next: "Inspect the Certified Live experience", prerequisites: ["All preceding stages", "Test certification decision"] },
 ] as const;
