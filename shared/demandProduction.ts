@@ -39,8 +39,8 @@ export function resolveParentBillingEntryType(parent: any, enrollment: any): Ent
   const parentEntry = resolveEntryType(parent);
   const isSandbox = enrollment?.is_sandbox_account === true;
   const flowVersion = enrollment?.demand_flow_version;
-  const isLegacy = flowVersion === 0 || flowVersion === "0";
-  if (!isSandbox && !isLegacy) return parentEntry;
+  const isLegacyWithoutParent = !parent && (flowVersion === 0 || flowVersion === "0");
+  if (!isSandbox && !isLegacyWithoutParent) return parentEntry;
   return parentEntry === "pilot" || parentEntry === "commercial" ? parentEntry : "commercial";
 }
 

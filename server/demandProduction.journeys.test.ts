@@ -260,6 +260,7 @@ test('qualification and entry review remains limited to real new-flow parents', 
   assert.equal(resolveParentBillingEntryType({ onboarding_type: 'pending' }, { is_sandbox_account: false, demand_flow_version: 1 }), 'pending');
   assert.equal(resolveParentBillingEntryType({ onboarding_type: 'pending' }, { is_sandbox_account: true, demand_flow_version: 1 }), 'commercial');
   assert.equal(resolveParentBillingEntryType({ onboarding_type: 'commercial' }, { is_sandbox_account: true, demand_flow_version: 1 }), 'commercial');
-  assert.equal(resolveParentBillingEntryType({ onboarding_type: 'pilot' }, { is_sandbox_account: false, demand_flow_version: 0 }), 'pilot');
+  assert.equal(resolveParentBillingEntryType({ onboarding_type: 'pending' }, { is_sandbox_account: false, demand_flow_version: 0 }), 'pending');
+  assert.equal(resolveParentBillingEntryType(null, { is_sandbox_account: false, demand_flow_version: 0 }), 'commercial');
   assert.equal(resolveParentBillingEntryType({ onboarding_type: 'pending' }, { is_sandbox_account: false, demand_flow_version: null }), 'pending');
 });
