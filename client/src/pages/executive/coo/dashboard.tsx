@@ -710,7 +710,7 @@ export default function COODashboard() {
                     </div>
 
                     <div className="grid gap-4 sm:grid-cols-2">
-                      {sectionPods.map(({ pod, operatingOverview, typeDisplay, vehicleDisplay, assignedTD }) => (
+                      {sectionPods.map(({ pod, podType, operatingOverview, typeDisplay, vehicleDisplay, assignedTD }) => (
                         <Link key={pod.id} to={`/coo/pods/${pod.id}`} className="block">
                           <Card
                             data-testid={`card-pod-${pod.id}`}
