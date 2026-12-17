@@ -1,4 +1,3 @@
-import { TestAccountController } from "@/components/coo/TestAccountController";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -559,7 +558,6 @@ export default function COODashboard() {
         </section>
         {/* COO Issue Inbox — above Pilot Considerations */}
         <CooDashboardIssueInbox enabled={isAuthenticated && !authLoading} />
-        <TestAccountController enabled={isAuthenticated && !authLoading} />
         {/* Grade Monitoring System Link - hidden */}
         {false && <section>
           <Card className="mb-4">

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import { TestAccountController } from "@/components/coo/TestAccountController";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { Extension } from "@tiptap/core";
 import { TextStyle } from "@tiptap/extension-text-style";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { Bold, BookOpen, Expand, ExternalLink, FileText, Italic, Lightbulb, List, ListOrdered, Loader2, Plus, Quote, Upload } from "lucide-react";
+import { Bold, BookOpen, Expand, ExternalLink, FileText, Italic, Lightbulb, List, ListOrdered, Loader2, Plus, Quote, Upload, Users } from "lucide-react";
 import { DashboardLayout } from "@/components/layout/dashboard-layout";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -251,7 +252,7 @@ function readFileAsBase64(file: File) {
 export default function COOBrain() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const { toast } = useToast();
-  const [activeTab, setActiveTab] = useState<"library" | "contribution">("library");
+  const [activeTab, setActiveTab] = useState<"library" | "contribution" | "test-accounts">("library");
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [readerOpen, setReaderOpen] = useState(false);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -479,7 +480,7 @@ export default function COOBrain() {
             </div>
           </div>
 
-          <div className="flex flex-col gap-2 sm:flex-row">
+          {activeTab === "library" ? <div className="flex flex-col gap-2 sm:flex-row">
             <Dialog
               open={createDialogOpen}
               onOpenChange={(open) => {
@@ -582,11 +583,11 @@ export default function COOBrain() {
                 </DialogFooter>
               </DialogContent>
             </Dialog>
-          </div>
+          </div> : null}
         </div>
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-          <TabsList className="grid w-full grid-cols-2 rounded-xl border border-primary/15 bg-muted/20 p-1">
+          <TabsList className="grid w-full grid-cols-3 rounded-xl border border-primary/15 bg-muted/20 p-1">
             <TabsTrigger value="library" className="gap-2">
               <BookOpen className="h-4 w-4" />
               Library
@@ -730,6 +731,10 @@ export default function COOBrain() {
 
           <TabsContent value="contribution" className="space-y-6">
             <ExecutiveCommandRhythmDashboard hideTabs />
+          </TabsContent>
+
+          <TabsContent value="test-accounts" className="space-y-6">
+            <TestAccountController enabled={isAuthenticated && !authLoading} />
           </TabsContent>
         </Tabs>
 
