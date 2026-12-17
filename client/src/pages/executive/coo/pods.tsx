@@ -34,6 +34,7 @@ import { isUnauthorizedError } from "@/lib/authUtils";
 import type { Pod, User } from "@shared/schema";
 
 const MAX_SPECIALISTS_PER_POD = 12;
+type PodSpecialistOption = User & { syntheticTestState?: string; sourcePodName?: string };
 
 function formatPodType(value?: string | null) {
   const type = String(value || "").toLowerCase();
@@ -93,6 +94,12 @@ export default function COOPods() {
     refetchOnWindowFocus: true,
   });
 
+  const { data: trialReadyTestSpecialists = [], isLoading: trialTestSpecialistsLoading } = useQuery<PodSpecialistOption[]>({
+    queryKey: ["/api/coo/test-accounts/trial-ready-specialists"],
+    enabled: isAuthenticated && !authLoading && formData.podType === "trial",
+    retry: false,
+  });
+
   const { data: assignedTutorIds = [] } = useQuery<string[]>({
     queryKey: ["/api/coo/all-tutor-assignments"],
     enabled: isAuthenticated && !authLoading,
@@ -128,19 +135,33 @@ export default function COOPods() {
 
   const createPod = useMutation({
     mutationFn: async (data: typeof formData) => {
-      await apiRequest("POST", "/api/coo/pods", {
+      const testSpecialistIds = data.podType === "trial"
+        ? new Set(trialReadyTestSpecialists.map((specialist) => specialist.id))
+        : new Set<string>();
+      const syntheticTutorIds = data.tutorIds.filter((id) => testSpecialistIds.has(id));
+      const ordinaryTutorIds = data.tutorIds.filter((id) => !testSpecialistIds.has(id));
+      const response = await apiRequest("POST", "/api/coo/pods", {
         podName: data.podName,
         podType: data.podType,
         vehicle: data.vehicle,
         tdId: data.tdId || null,
         status: "active",
         startDate: new Date().toISOString(),
-        tutorIds: data.tutorIds,
+        tutorIds: ordinaryTutorIds,
       });
+      const createdPod = await response.json();
+      if (syntheticTutorIds.length > 0) {
+        await apiRequest("POST", "/api/coo/test-accounts/assign-trial-specialists", {
+          podId: createdPod.id,
+          tutorIds: syntheticTutorIds,
+        });
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/coo/pods"] });
       queryClient.invalidateQueries({ queryKey: ["/api/coo/stats"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/coo/all-tutor-assignments"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/coo/test-accounts/trial-ready-specialists"] });
       setDialogOpen(false);
       setFormData({
         podName: "",
@@ -187,7 +208,7 @@ export default function COOPods() {
     createPod.mutate(formData);
   };
 
-  if (authLoading || podsLoading || tdsLoading || specialistsLoading) {
+  if (authLoading || podsLoading || tdsLoading || specialistsLoading || (formData.podType === "trial" && trialTestSpecialistsLoading)) {
     return (
       <DashboardLayout>
         <div className="space-y-6">
@@ -208,8 +229,13 @@ export default function COOPods() {
     return tds?.find((td) => td.id === tdId)?.name || "Unknown";
   };
 
-  const availableSpecialists =
+  const ordinaryAvailableSpecialists =
     approvedTutors?.filter((specialist) => !assignedTutorIds.includes(specialist.id)) || [];
+  const syntheticSpecialistIds = new Set(trialReadyTestSpecialists.map((specialist) => specialist.id));
+  const availableSpecialists: PodSpecialistOption[] = [
+    ...ordinaryAvailableSpecialists.filter((specialist) => !syntheticSpecialistIds.has(specialist.id)),
+    ...(formData.podType === "trial" ? trialReadyTestSpecialists : []),
+  ];
 
   return (
     <DashboardLayout>
@@ -376,7 +402,7 @@ export default function COOPods() {
                       </Badge>
                     </div>
 
-                    {!approvedTutors || approvedTutors.length === 0 ? (
+                    {availableSpecialists.length === 0 && (!approvedTutors || approvedTutors.length === 0) ? (
                       <p className="text-sm text-muted-foreground">
                         No eligible Specialists are available yet.
                       </p>
@@ -425,7 +451,9 @@ export default function COOPods() {
                                 {specialist.name}
                               </span>
                               <span className="block truncate text-xs text-muted-foreground">
-                                {specialist.email}
+                                {specialist.syntheticTestState === "trial_ready"
+                                  ? `Trial-ready test account, moved from ${specialist.sourcePodName || "its setup Pod"}`
+                                  : specialist.email}
                               </span>
                             </span>
                           </label>
