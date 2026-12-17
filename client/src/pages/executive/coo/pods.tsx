@@ -87,7 +87,7 @@ export default function COOPods() {
     data: approvedTutors,
     isLoading: specialistsLoading,
   } = useQuery<User[]>({
-    queryKey: ["/api/coo/approved-tutors"],
+    queryKey: [`/api/coo/approved-tutors?podType=${encodeURIComponent(formData.podType)}`],
     enabled: isAuthenticated && !authLoading,
     refetchInterval: 15000,
     refetchOnWindowFocus: true,
@@ -368,7 +368,7 @@ export default function COOPods() {
                           Initial Specialists
                         </p>
                         <p className="mt-1 text-sm text-muted-foreground">
-                          Optional. Only unassigned, Pod-eligible Specialists are shown.
+                          Optional. Only unassigned Specialists who meet this Pod type’s eligibility are shown.
                         </p>
                       </div>
                       <Badge variant="outline" className="w-fit">
@@ -378,11 +378,11 @@ export default function COOPods() {
 
                     {!approvedTutors || approvedTutors.length === 0 ? (
                       <p className="text-sm text-muted-foreground">
-                        No Pod-eligible Specialists are available yet.
+                        No eligible Specialists are available yet.
                       </p>
                     ) : availableSpecialists.length === 0 ? (
                       <p className="text-sm text-muted-foreground">
-                        All Pod-eligible Specialists are already assigned.
+                        All eligible Specialists are already assigned to a Pod.
                       </p>
                     ) : (
                       <div className="max-h-52 space-y-1 overflow-y-auto border border-border/70">
