@@ -596,6 +596,10 @@ export default function COOBrain() {
               <Lightbulb className="h-4 w-4" />
               Contribution
             </TabsTrigger>
+            <TabsTrigger value="test-accounts" className="gap-2">
+              <Users className="h-4 w-4" />
+              Test Accounts
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="library" className="space-y-6">
