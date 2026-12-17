@@ -128,7 +128,7 @@ const SANDBOX_PHASES = ["Clarity", "Structured Execution", "Controlled Discomfor
 
 function formatDevelopmentStage(value: string | null | undefined) {
   const labels: Record<string, string> = {
-    application: "Application", training: "Training", sandbox: "Sandbox", practicals: "Practicals", trial: "Trial", certification: "Certification", certified_live: "Certified Live",
+    application: "Application", training: "Training", sandbox: "Sandbox", practicals: "Practicals", trial_ready: "Trial-ready", trial: "Trial", certification: "Certification", certified_live: "Certified Live",
   };
   return labels[String(value || "").toLowerCase()] || "Pathway stage unavailable";
 }
@@ -148,6 +148,7 @@ function formatDevelopmentNextAction(stage: string | null | undefined, pathway: 
     return "Establish Sandbox development coverage. This unlocks the remaining Deep Dives; RI-OS Retention and Application and final graduation come afterward.";
   }
   if (value === "practicals") return "Complete Prepare, Execute and Evidence for the assigned Practicals."; 
+  if (value === "trial_ready") return "Practicals are approved. Open Trial when ready."; 
   if (value === "trial") return "Complete the two-family Trial evidence window and outcome reviews."; 
   if (value === "certification") return "Complete the remaining certification review decisions."; 
   if (value === "certified_live") return "Certified Live. Continue operating under the RI-OS evidence standard."; 
@@ -599,6 +600,9 @@ export default function TutorPod() {
   const remainingDeepDivesComplete = ["executionStandards", "systemIntelligence", "sessionInfrastructure"].every(stageComplete);
   const operatingSystemComplete = stageComplete("operatingSystem");
   const finalGraduationOpen = sandboxQualification?.developmentCoverageReady && remainingDeepDivesComplete && operatingSystemComplete;
+  const currentDevelopmentStage = String(standingSummary?.developmentPathway?.currentStage || "").toLowerCase();
+  const trialReady = currentDevelopmentStage === "trial_ready";
+  const sandboxTdApprovalComplete = String(developmentPathway?.sandbox?.latestAssessment?.decision || "").toLowerCase() === "passed";
 
   return (
     <DashboardLayout>
@@ -643,11 +647,11 @@ export default function TutorPod() {
                   {sandboxTrainingActive ? "Sandbox · Development Gate" : "Specialist Training"}
                 </p>
                 <h2 className="mt-1 text-xl font-semibold tracking-[-0.01em]">
-                  {sandboxTrainingActive ? (finalGraduationOpen ? "Complete final Sandbox graduation" : sandboxQualification?.developmentCoverageReady ? "Continue your Development Path" : "Complete development coverage first") : "Deep Dives & Mastery Checks"}
+                  {sandboxTrainingActive ? (trialReady ? "Trial-ready" : currentDevelopmentStage === "practicals" ? "Sandbox graduation complete" : sandboxQualification?.qualificationReady ? (sandboxTdApprovalComplete ? "Sandbox graduation complete" : "Final Sandbox graduation ready for TD review") : finalGraduationOpen ? "Complete final Sandbox graduation" : sandboxQualification?.developmentCoverageReady ? "Continue your Development Path" : "Complete development coverage first") : "Deep Dives & Mastery Checks"}
                 </h2>
                 <p className="mt-2 text-sm text-muted-foreground">
                   {sandboxTrainingActive
-                    ? (finalGraduationOpen ? "Development coverage, Deep Dives and RI-OS Retention/Application are complete. Complete the final clean-session graduation run; assigned TD approval follows." : "Follow your current Development Path requirements before final Sandbox graduation.")
+                    ? (trialReady ? "Sandbox graduation, TD review and all three Practicals are complete. The Trial remains unopened until you choose to start it." : currentDevelopmentStage === "practicals" ? "Final Sandbox graduation and its TD review are complete. Complete the assigned Practicals before starting Trial." : sandboxQualification?.qualificationReady ? (sandboxTdApprovalComplete ? "Final Sandbox graduation and TD review are complete. Practicals are the next governed stage." : "Final clean-session graduation evidence is complete; assigned TD review follows.") : finalGraduationOpen ? "Development coverage, Deep Dives and RI-OS Retention/Application are complete. Complete the final clean-session graduation run; assigned TD approval follows." : "Follow your current Development Path requirements before final Sandbox graduation.")
                     : "Work through each Deep Dive and complete its Mastery Check. Transformation Mastery, Retention and Application qualify you for Sandbox entry."}
                 </p>
               </div>
@@ -700,15 +704,19 @@ export default function TutorPod() {
               <div className="ri-alignment-info-card rounded-xl border border-primary/15 bg-muted/20 px-4 py-4">
                 <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Status</p>
                 <p className="mt-2 text-sm font-medium text-foreground">
-                  {effectiveSandboxProgress?.qualification
-                    ? effectiveSandboxProgress.qualification.qualificationReady
-                      ? "Final Sandbox graduation evidence is complete; TD review is next. Practicals do not open automatically."
-                      : effectiveSandboxProgress.qualification.sourceStatus === "unavailable"
-                        ? "Sandbox development evidence is unavailable. This is a system issue, not a failed Specialist requirement."
-                        : effectiveSandboxProgress.qualification.developmentCoverageReady
-                          ? (finalGraduationOpen ? "Training prerequisites are complete. Final Sandbox graduation is the current requirement." : "Development coverage is complete. Finish the remaining Training gates before final graduation.")
-                          : "Sandbox development coverage is in progress; remaining Deep Dives are locked until it is established."
-                    : "Pathway standing is available above. Follow the next governed requirement."}
+                  {trialReady
+                    ? "Sandbox graduation and all assigned Practicals are complete. Trial is ready to open."
+                    : currentDevelopmentStage === "practicals"
+                      ? "Sandbox graduation and assigned TD review are complete. Finish the assigned Practicals before opening Trial."
+                      : effectiveSandboxProgress?.qualification
+                        ? effectiveSandboxProgress.qualification.qualificationReady
+                          ? sandboxTdApprovalComplete ? "Final Sandbox graduation and TD review are complete. Practicals are the current stage." : "Final Sandbox graduation evidence is complete; assigned TD review is next."
+                          : effectiveSandboxProgress.qualification.sourceStatus === "unavailable"
+                            ? "Sandbox development evidence is unavailable. This is a system issue, not a failed Specialist requirement."
+                            : effectiveSandboxProgress.qualification.developmentCoverageReady
+                              ? (finalGraduationOpen ? "Training prerequisites are complete. Final Sandbox graduation is the current requirement." : "Development coverage is complete. Finish the remaining Training gates before final graduation.")
+                              : "Sandbox development coverage is in progress; remaining Deep Dives are locked until it is established."
+                        : "Pathway standing is available above. Follow the next governed requirement."}
                 </p>
               </div>
             </div>
@@ -733,7 +741,7 @@ export default function TutorPod() {
                   <li className="rounded-lg border bg-muted/20 p-3"><div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">3. Remaining Deep Dives</span><Badge variant={sandboxQualification?.developmentCoverageReady ? "default" : "outline"}>{!sandboxQualification ? "Status unavailable" : sandboxQualification.sourceStatus === "unavailable" ? "Evidence unavailable" : remainingDeepDivesComplete ? "Complete" : sandboxQualification.developmentCoverageReady ? "Unlocked" : "Locked until coverage"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">Complete outstanding post-Sandbox capability checks.</p></li>
                   <li className="rounded-lg border bg-muted/20 p-3"><div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">4. RI-OS Retention</span><Badge variant={operatingSystemComplete ? "default" : "outline"}>{operatingSystemComplete ? "Complete" : remainingDeepDivesComplete ? "Available" : "After Deep Dives"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">Demonstrate delayed retrieval of the operating system.</p></li>
                   <li className="rounded-lg border bg-muted/20 p-3"><div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">5. RI-OS Application</span><Badge variant={operatingSystemComplete ? "default" : "outline"}>{operatingSystemComplete ? "Complete" : "After Retention"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">Demonstrate correct application across mixed situations.</p></li>
-                  <li className="rounded-lg border bg-muted/20 p-3"><div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">6. Final Sandbox graduation</span><Badge variant={sandboxQualification?.qualificationReady ? "default" : "outline"}>{sandboxQualification?.qualificationReady ? "Ready for TD review" : sandboxQualification?.sourceStatus === "unavailable" ? "Evidence unavailable" : finalGraduationOpen ? "In progress" : "Locked"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">Eight consecutive qualifying clean sessions: at least two in each RI-OS phase.</p></li>
+                  <li className="rounded-lg border bg-muted/20 p-3"><div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">6. Final Sandbox graduation</span><Badge variant={sandboxQualification?.qualificationReady ? "default" : "outline"}>{sandboxQualification?.qualificationReady ? (sandboxTdApprovalComplete ? "Complete" : "Ready for TD review") : sandboxQualification?.sourceStatus === "unavailable" ? "Evidence unavailable" : finalGraduationOpen ? "In progress" : "Locked"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">Eight consecutive qualifying clean sessions: at least two in each RI-OS phase.</p></li>
                 </ol>
                 {sandboxQualification?.sourceStatus === "unavailable" ? <Alert className="mt-3"><AlertDescription>The development-coverage evidence source is unavailable. Do not treat missing counters or unprovisioned Sandbox resources as Specialist failure; restore the evidence source and environment first.</AlertDescription></Alert> : null}
               </section>
