@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible } from './sandboxDevelopmentPlan';
+import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible, sandboxCoveragePreferredProfiles } from './sandboxDevelopmentPlan';
 import { resolveSandboxBehaviorProfile, SANDBOX_BEHAVIOR_PROFILE_IDS_V1, selectSandboxBehaviorProfileSeed } from './sandboxBehaviorProfiles';
 import { selectSandboxOutcome, evaluateSandboxCompletedSession, nextSandboxContinuityState, compareSandboxTurn, type SandboxOutcomeDefinition, type SandboxCompletedTurn } from './sandboxEnvironment';
 import { getDrillSchemaDefinition, getFieldDefinitionsForRep, getEvidenceSelectionIdentity, resolveEvidenceSelection } from './responseIntegrityDrillRegistry';
@@ -98,6 +98,15 @@ test('the accepted V4 adaptive curriculum is eligible in Production while histor
  assert.equal(isSandboxDevelopmentPlanEligible({bankKey:'sandbox_stateful_environment',bankVersion:5,behaviorModelVersion:2}),false);
  assert.equal(isSandboxDevelopmentPlanEligible({bankKey:'other_environment',bankVersion:4,behaviorModelVersion:2}),false);
  assert.equal(isSandboxDevelopmentPlanEligible({bankKey:'sandbox_stateful_environment',bankVersion:4,behaviorModelVersion:1}),false);
+});
+
+test('unmet response coverage selects a compatible future learner profile without awarding evidence',()=>{
+ assert.deepEqual(sandboxCoveragePreferredProfiles(['situation:recovery']),['fast_recovery']);
+ assert.deepEqual(sandboxCoveragePreferredProfiles(['situation:conditional']),[
+  'clarity_fragile','reassurance_seeker','pressure_fragile','uneven_performer',
+ ]);
+ assert.deepEqual(sandboxCoveragePreferredProfiles(['situation:independent_execution']),[]);
+ assert.deepEqual(sandboxCoveragePreferredProfiles([]),[]);
 });
 
 test('weakness is phase-specific, recoverable and independent of seed luck or key names',()=>{

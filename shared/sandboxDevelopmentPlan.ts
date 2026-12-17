@@ -146,6 +146,22 @@ export function sandboxDevelopmentCandidates(input: {
   return signature.length ? signature : candidates;
 }
 
+/**
+ * Pick a coherent learner profile for a newly created trajectory when the
+ * assignment still lacks the corresponding Specialist exposure. This only
+ * shapes future simulated conduct; it never grants coverage or changes an
+ * existing student's seed/state. Fast recovery is prioritized because the
+ * second valid recovery needs a new, complete breakdown-to-recovery sequence.
+ */
+export function sandboxCoveragePreferredProfiles(unmetSituationKeys: readonly string[]) {
+  const unmet = new Set(unmetSituationKeys);
+  if (unmet.has("situation:recovery")) return ["fast_recovery"] as const;
+  if (unmet.has("situation:conditional")) {
+    return ["clarity_fragile", "reassurance_seeker", "pressure_fragile", "uneven_performer"] as const;
+  }
+  return [] as const;
+}
+
 // Avalanche mixing prevents correlated key prefixes from choosing the response
 // class. In V1 of this plan, class is already curriculum-owned; this draw only
 // varies eligible scenes within that class. Legacy random streams are untouched.

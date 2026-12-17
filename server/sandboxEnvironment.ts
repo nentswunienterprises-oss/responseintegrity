@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1, hasSandboxDevelopmentPlan, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible } from "@shared/sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, hasSandboxDevelopmentPlan, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxCoveragePreferredProfiles } from "@shared/sandboxDevelopmentPlan";
 import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
@@ -910,21 +910,39 @@ async function ensureTrajectory(input: {
       input.tutorId === "b8448bbf-e01b-4f7b-bf6a-baf3ddb5d0bc";
     const developmentTags = developmentPlan ? [SANDBOX_DEVELOPMENT_PLAN_V1] : [];
     let preferredProfiles: typeof SANDBOX_BEHAVIOR_PROFILE_IDS_V1[number][] | undefined;
-    if (profileCoverageDevelopment) {
+    if (developmentPlan) {
       const timeline = await loadSandboxQualificationEvidence(input, client);
-      if (timeline.sourceGaps.length) throw new Error("Cannot target development coverage from incomplete source evidence.");
-      const ledger = evaluateSandboxQualification(timeline.events);
-      const missing = ledger.requirements.filter(item => item.key.startsWith("profile:") && !item.met);
-      // Balance newly issued plans within the unmet set before repeating one.
-      const counts = new Map(SANDBOX_BEHAVIOR_PROFILE_IDS_V1.map(id => [id, 0]));
-      for (const row of existingProfileSeeds.rows) {
-        if (!hasSandboxDevelopmentPlan(jsonStringArray(row.continuity_tags))) continue;
-        const id = resolveSandboxBehaviorProfile(String(row.trajectory_seed));
-        counts.set(id, counts.get(id)! + 1);
+      if (profileCoverageDevelopment && timeline.sourceGaps.length) {
+        throw new Error("Cannot target development coverage from incomplete source evidence.");
       }
-      const eligible = SANDBOX_BEHAVIOR_PROFILE_IDS_V1.filter(id => missing.some(item => item.key === "profile:" + id));
-      const least = Math.min(...eligible.map(id => counts.get(id)!));
-      preferredProfiles = eligible.filter(id => counts.get(id) === least);
+      if (!timeline.sourceGaps.length) {
+        const ledger = evaluateSandboxQualification(timeline.events);
+        const missingSituations = ledger.requirements
+          .filter(item => item.key.startsWith("situation:") && !item.met)
+          .map(item => item.key);
+        const situationProfiles = sandboxCoveragePreferredProfiles(missingSituations);
+        const unmetProfileRequirements = profileCoverageDevelopment
+          ? ledger.requirements.filter(item => item.key.startsWith("profile:") && !item.met)
+              .map(item => item.key.slice("profile:".length) as typeof SANDBOX_BEHAVIOR_PROFILE_IDS_V1[number])
+          : [];
+        const profileCandidates = situationProfiles.length ? [...situationProfiles] : unmetProfileRequirements;
+        if (profileCandidates.length) {
+          // Select a coherent synthetic learner whose authored phase challenge
+          // can expose an unmet response situation. No profile assignment earns
+          // coverage; the native runner and qualification ledger still do.
+          const counts = new Map(SANDBOX_BEHAVIOR_PROFILE_IDS_V1.map(id => [id, 0]));
+          for (const row of existingProfileSeeds.rows) {
+            if (!hasSandboxDevelopmentPlan(jsonStringArray(row.continuity_tags))) continue;
+            const id = resolveSandboxBehaviorProfile(String(row.trajectory_seed));
+            counts.set(id, counts.get(id)! + 1);
+          }
+          const eligible = profileCandidates.filter(id => SANDBOX_BEHAVIOR_PROFILE_IDS_V1.includes(id));
+          if (eligible.length) {
+            const least = Math.min(...eligible.map(id => counts.get(id)!));
+            preferredProfiles = eligible.filter(id => counts.get(id) === least);
+          }
+        }
+      }
     }
     const trajectorySeed = selectSandboxBehaviorProfileSeed({
       baseSeed: baseTrajectorySeed,
