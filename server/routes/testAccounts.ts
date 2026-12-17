@@ -9,7 +9,7 @@ import { provisionTestAccount, publicFixtureReceipt } from "../testAccountProvis
 
 const requestSchema = z.object({
   requestId: z.string().uuid(), role: z.enum(["tutor", "parent"]), state: z.string().max(50),
-  label: z.string().trim().min(1).max(60), password: z.string().min(12).max(128),
+  label: z.string().trim().min(1).max(60), email: z.string().trim().email().max(254).toLowerCase(), password: z.string().min(12).max(128),
 }).strict();
 
 export function registerTestAccountRoutes(app: Express) {
@@ -30,7 +30,7 @@ export function registerTestAccountRoutes(app: Express) {
   app.post("/api/coo/test-accounts", isAuthenticated, requireCoo, async (req, res) => {
     if (!testAccountControllerEnabled()) return res.status(404).json({ message: "Not found" });
     const parsed = requestSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ message: "Provide a valid role, state, label and password of 12–128 characters." });
+    if (!parsed.success) return res.status(400).json({ message: "Provide a valid role, state, label, email address, and password of 12–128 characters." });
     try {
       const result = await provisionTestAccount(pool, supabase.auth.admin, (req as any).dbUser.id, parsed.data);
       res.status(201).json(result);

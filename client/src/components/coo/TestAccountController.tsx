@@ -17,6 +17,7 @@ export function TestAccountController({ enabled }: { enabled: boolean }) {
   const [role, setRole] = useState<TestAccountRole>("tutor");
   const [state, setState] = useState("sandbox_coverage");
   const [label, setLabel] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [result, setResult] = useState<Account | null>(null);
   const [copied, setCopied] = useState(false);
@@ -26,10 +27,10 @@ export function TestAccountController({ enabled }: { enabled: boolean }) {
   const mutation = useMutation({
     mutationFn: async () => {
       requestId.current ||= crypto.randomUUID();
-      return (await apiRequest("POST", "/api/coo/test-accounts", { requestId: requestId.current, role, state, label: label.trim(), password })).json() as Promise<Account>;
+      return (await apiRequest("POST", "/api/coo/test-accounts", { requestId: requestId.current, role, state, label: label.trim(), email: email.trim(), password })).json() as Promise<Account>;
     },
     onSuccess: async account => {
-      setResult(account); setPassword(""); requestId.current = null;
+      setResult(account); setEmail(""); setPassword(""); requestId.current = null;
       await cache.invalidateQueries({ queryKey: ["/api/coo/test-accounts"] });
     },
     onError: () => { cache.invalidateQueries({ queryKey: ["/api/coo/test-accounts"] }); },
@@ -51,6 +52,8 @@ export function TestAccountController({ enabled }: { enabled: boolean }) {
             <SelectTrigger id="test-role"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="tutor">Specialist</SelectItem><SelectItem value="parent">Parent</SelectItem></SelectContent>
           </Select></div>
           <div className="space-y-2"><Label htmlFor="test-label">Test label</Label><Input id="test-label" value={label} maxLength={60} required placeholder="e.g. Sandbox coverage review" onChange={e => { resetRequest(); setLabel(e.target.value); }} /></div>
+          <div className="space-y-2 sm:col-span-2"><Label htmlFor="test-email">Sign-in email</Label><Input id="test-email" type="email" autoComplete="off" maxLength={254} value={email} required placeholder="e.g. sandbox-specialist@example.com" onChange={e => { resetRequest(); setEmail(e.target.value); }} />
+            <p className="text-xs text-muted-foreground">This is the account’s sign-in email. Choose an address not already used in Proof; test accounts are auto-confirmed and no email is sent.</p></div>
           <div className="space-y-2 sm:col-span-2"><Label htmlFor="test-state">Starting state</Label><Select value={state} onValueChange={v => { resetRequest(); setState(v); }}>
             <SelectTrigger id="test-state" className="h-auto min-h-10 text-left [&>span]:whitespace-normal"><SelectValue /></SelectTrigger><SelectContent>{states.map(p => <SelectItem key={p.key} value={p.key}>{p.label}</SelectItem>)}</SelectContent>
           </Select></div>
@@ -62,7 +65,7 @@ export function TestAccountController({ enabled }: { enabled: boolean }) {
           <p><span className="font-medium">Next task:</span> {preset?.next}</p>
         </div>
         <p className="text-xs text-muted-foreground">All accounts and setup records are synthetic. Payments make no processor charge. These setups help test the UI and continuation flows; they do not establish genuine qualification or acceptance evidence.</p>
-        <Button type="submit" disabled={mutation.isPending || !label.trim() || password.length < 12}>{mutation.isPending ? "Preparing account…" : "Create test account"}</Button>
+        <Button type="submit" disabled={mutation.isPending || !label.trim() || !email.trim() || password.length < 12}>{mutation.isPending ? "Preparing account…" : "Create test account"}</Button>
       </form>
       {mutation.error && <p role="alert" className="text-sm text-destructive">{mutation.error.message}</p>}
       {result && <div role="status" className="border p-4 space-y-2 text-sm"><p className="font-medium">Test account prepared</p><p className="break-all">{result.email}</p><p>{result.next}</p>

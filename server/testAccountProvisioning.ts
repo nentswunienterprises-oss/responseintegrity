@@ -9,7 +9,7 @@ import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationF
 import { fixtureQualificationEvents, testAccountControllerEnabled, type FixtureDb, type TestAccountFixture } from "./testAccountFixtures";
 import { loadTutorOnboardingDocument, TUTOR_ONBOARDING_DOCUMENTS } from "./tutorOnboardingDocuments";
 
-export type TestAccountRequest = { requestId: string; role: TestAccountRole; state: string; label: string; password: string };
+export type TestAccountRequest = { requestId: string; role: TestAccountRole; state: string; label: string; email: string; password: string };
 const synthetic = "Synthetic test setup — not observed performance or acceptance evidence";
 const json = (v: unknown) => JSON.stringify(v);
 const past = (days: number, now: Date) => new Date(now.getTime() - days * 86400000).toISOString();
@@ -235,13 +235,31 @@ export async function provisionTestAccount(pool: Pool, auth: any, actorId: strin
   if (!testAccountControllerEnabled()) throw Object.assign(new Error("Not found"), { status: 404 });
   const preset = testPreset(input.role, input.state);
   if (!preset) throw Object.assign(new Error("Unknown account state"), { status: 400 });
-  const email = `test-${input.role}-${input.requestId}@proof.responseintegrity.co.za`;
-  const reserved = await pool.query(`INSERT INTO private.test_account_fixtures(id,created_by_user_id,role,state,label,email,status,created_at)
-    VALUES($1,$2,$3,$4,$5,$6,'provisioning',$7) ON CONFLICT(id) DO NOTHING RETURNING *`,
-    [input.requestId, actorId, input.role, input.state, input.label, email, now.toISOString()]);
+  const email = input.email.trim().toLowerCase();
+  const existingFixture = (await pool.query(`SELECT id,role,state,label,email,status,user_id,assignment_id,created_by_user_id,baseline
+    FROM private.test_account_fixtures WHERE id=$1`, [input.requestId])).rows[0];
+  if (existingFixture) {
+    if (existingFixture.created_by_user_id !== actorId || existingFixture.role !== input.role || existingFixture.state !== input.state ||
+        existingFixture.label !== input.label || existingFixture.email !== email) throw Object.assign(new Error("Request ID already used"), { status: 409 });
+    if (existingFixture.status !== "ready") throw Object.assign(new Error("This setup is pending or failed. Inspect its status before creating another account."), { status: 409 });
+    return publicFixtureReceipt(existingFixture);
+  }
+  const existingUser = await pool.query(`SELECT id FROM public.users WHERE lower(email)=$1 LIMIT 1`, [email]);
+  if (existingUser.rows.length) throw Object.assign(new Error("That email is already used by a Proof account. Choose a different email."), { status: 409 });
+  let reserved: any;
+  try {
+    reserved = await pool.query(`INSERT INTO private.test_account_fixtures(id,created_by_user_id,role,state,label,email,status,created_at)
+      VALUES($1,$2,$3,$4,$5,$6,'provisioning',$7) ON CONFLICT(id) DO NOTHING RETURNING *`,
+      [input.requestId, actorId, input.role, input.state, input.label, email, now.toISOString()]);
+  } catch (error) {
+    if ((error as any)?.code === "23505" && (error as any)?.constraint === "test_account_fixtures_email_key") {
+      throw Object.assign(new Error("That email is already reserved for a Proof test setup. Choose a different email."), { status: 409 });
+    }
+    throw error;
+  }
   if (!reserved.rows[0]) {
     const previous = (await pool.query(`SELECT id,role,state,label,email,status,user_id,assignment_id,created_by_user_id,baseline FROM private.test_account_fixtures WHERE id=$1`, [input.requestId])).rows[0];
-    if (!previous || previous.created_by_user_id !== actorId || previous.role !== input.role || previous.state !== input.state || previous.label !== input.label) throw Object.assign(new Error("Request ID already used"), { status: 409 });
+    if (!previous || previous.created_by_user_id !== actorId || previous.role !== input.role || previous.state !== input.state || previous.label !== input.label || previous.email !== email) throw Object.assign(new Error("Request ID already used"), { status: 409 });
     if (previous.status !== "ready") throw Object.assign(new Error("This setup is pending or failed. Inspect its status before creating another account."), { status: 409 });
     return publicFixtureReceipt(previous);
   }
@@ -252,8 +270,15 @@ export async function provisionTestAccount(pool: Pool, auth: any, actorId: strin
     const created = await auth.createUser({ id: userId, email, password: input.password, email_confirm: true,
       app_metadata: { proof_persona: true, synthetic_test_account: true, fixture_id: input.requestId },
       user_metadata: { first_name: "Test", last_name: input.label, name: `Test ${input.label}` } });
-    if (created.error || created.data?.user?.id !== userId || created.data.user.email !== email) throw Object.assign(new Error("Test authentication identity could not be created"), { code: "TEST_AUTH_FAILED" });
-    authId = userId;
+    if (created.error) {
+      const authError = created.error as { code?: string; message?: string };
+      if (authError.code === "email_exists" || /already registered/i.test(authError.message || "")) {
+        throw Object.assign(new Error("That email is already registered in Proof. Choose a different email."), { status: 409, code: "TEST_EMAIL_IN_USE" });
+      }
+      throw Object.assign(new Error("Test authentication identity could not be created"), { code: "TEST_AUTH_FAILED" });
+    }
+    authId = created.data?.user?.id ?? null;
+    if (authId !== userId || created.data?.user?.email?.toLowerCase() !== email) throw Object.assign(new Error("Test authentication identity could not be created"), { code: "TEST_AUTH_FAILED" });
     client = await pool.connect();
     await client.query("BEGIN");
     await seedUser(client, userId, email, input.role, input.label);
@@ -281,8 +306,13 @@ export async function provisionTestAccount(pool: Pool, auth: any, actorId: strin
     if (client) await client.query("ROLLBACK").catch(() => {});
     let cleanupFailed = false;
     if (authId) { try { const cleanup = await auth.deleteUser(authId); cleanupFailed = !!cleanup.error; } catch { cleanupFailed = true; } }
+    if ((error as any)?.status === 409 && !authId) {
+      await pool.query("DELETE FROM private.test_account_fixtures WHERE id=$1 AND status = 'provisioning' AND user_id IS NULL", [input.requestId]);
+      throw error;
+    }
     await pool.query(`UPDATE private.test_account_fixtures SET status='failed',user_id=$2,failure_code=$3,updated_at=now() WHERE id=$1`,
       [input.requestId, cleanupFailed ? authId : null, cleanupFailed ? "AUTH_CLEANUP_REQUIRED" : "SETUP_FAILED"]);
+    if ((error as any)?.status === 409) throw error;
     throw Object.assign(new Error(cleanupFailed ? "Setup failed; test identity cleanup requires attention." : "Test account setup failed. No completed account was published."), { status: 503 });
   } finally { client?.release(); }
 }
