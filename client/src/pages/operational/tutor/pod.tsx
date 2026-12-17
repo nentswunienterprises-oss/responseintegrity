@@ -692,7 +692,7 @@ export default function TutorPod() {
               <div className="ri-alignment-info-card rounded-xl border border-primary/15 bg-muted/20 px-4 py-4">
                 <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Operational Mode</p>
                 <p className="mt-2 text-sm font-medium text-foreground">
-                  {formatTutorMode(tutorAlignmentSummary?.operationalMode)}
+                  {formatTutorMode(specialistOperationalMode as TutorAlignmentSummaryData["operationalMode"])}
                 </p>
               </div>
               <div className="ri-alignment-info-card rounded-xl border border-primary/15 bg-muted/20 px-4 py-4">
