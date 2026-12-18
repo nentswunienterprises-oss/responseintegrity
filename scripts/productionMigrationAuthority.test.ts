@@ -157,8 +157,8 @@ test("Service Readiness Production promotion is scoped and retires expired recor
   assert.match(sql, /recording_retention_days/i);
   assert.match(sql, /recording_link_expires_at/i);
   assert.match(sql, /ri-practical-recording-link-retention-90d/);
-  assert.match(sql, /artifact_url\\s*=\\s*NULL/i);
-  assert.doesNotMatch(sql, /CREATE\\s+TABLE\\s+(?:public|private)\\.specialist_practical_(?:benchmark|case)/i);
+  assert.match(sql, /artifact_url\s*=\s*NULL/i);
+  assert.doesNotMatch(sql, /CREATE\s+TABLE\s+(?:public|private)\.specialist_practical_(?:benchmark|case)/i);
 });
 
 test("V4 production activation is separately guarded and preserves the V1 bank", () => {
