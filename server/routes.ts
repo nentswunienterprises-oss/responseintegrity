@@ -11131,72 +11131,142 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     let existingStudent: any = null;
 
-    if (enrollment.assigned_student_id) {
-      const { data } = await supabase
-        .from("students")
-        .select("*")
-        .eq("id", enrollment.assigned_student_id)
-        .maybeSingle();
-      existingStudent = data;
-    }
+    if (isEmergencyDbMode()) {
+      if (enrollment.assigned_student_id) {
+        const result = await pool.query(
+          `SELECT * FROM public.students WHERE id::text = $1::text LIMIT 1`,
+          [enrollment.assigned_student_id],
+        );
+        existingStudent = result.rows[0] || null;
+      }
 
-    if (!existingStudent && enrollment.id) {
-      const { data } = await supabase
-        .from("students")
-        .select("*")
-        .eq("parent_enrollment_id", enrollment.id)
-        .order("updated_at", { ascending: false })
-        .limit(1);
-      existingStudent =
-        (data || []).find((student: any) =>
-          studentMatchesEnrollmentSandboxBoundary(enrollment, student, tutorId)
+      if (!existingStudent && enrollment.id) {
+        const result = await pool.query(
+          `SELECT * FROM public.students
+            WHERE parent_enrollment_id::text = $1::text
+            ORDER BY updated_at DESC NULLS LAST
+            LIMIT 1`,
+          [enrollment.id],
+        );
+        existingStudent = result.rows.find((candidate: any) =>
+          studentMatchesEnrollmentSandboxBoundary(enrollment, candidate, tutorId)
         ) || null;
-    }
+      }
 
-    if (!existingStudent) {
-      const { data } = await supabase
-        .from("students")
-        .select("*")
-        .eq("parent_id", enrollment.user_id)
-        .eq("tutor_id", tutorId)
-        .eq("name", enrollment.student_full_name)
-        .order("updated_at", { ascending: false })
-        .limit(1);
-      existingStudent =
-        (data || []).find((student: any) =>
-          studentMatchesEnrollmentSandboxBoundary(enrollment, student, tutorId)
+      if (!existingStudent) {
+        const result = await pool.query(
+          `SELECT * FROM public.students
+            WHERE parent_id::text = $1::text
+              AND tutor_id::text = $2::text
+              AND name = $3
+            ORDER BY updated_at DESC NULLS LAST
+            LIMIT 1`,
+          [enrollment.user_id, tutorId, enrollment.student_full_name],
+        );
+        existingStudent = result.rows.find((candidate: any) =>
+          studentMatchesEnrollmentSandboxBoundary(enrollment, candidate, tutorId)
         ) || null;
-    }
+      }
 
-    if (!existingStudent && enrollment.parent_email) {
-      const { data } = await supabase
-        .from("students")
-        .select("*")
-        .eq("parent_contact", enrollment.parent_email)
-        .eq("tutor_id", tutorId)
-        .eq("name", enrollment.student_full_name)
-        .order("updated_at", { ascending: false })
-        .limit(1);
-      existingStudent =
-        (data || []).find((student: any) =>
-          studentMatchesEnrollmentSandboxBoundary(enrollment, student, tutorId)
+      if (!existingStudent && enrollment.parent_email) {
+        const result = await pool.query(
+          `SELECT * FROM public.students
+            WHERE parent_contact = $1
+              AND tutor_id::text = $2::text
+              AND name = $3
+            ORDER BY updated_at DESC NULLS LAST
+            LIMIT 1`,
+          [enrollment.parent_email, tutorId, enrollment.student_full_name],
+        );
+        existingStudent = result.rows.find((candidate: any) =>
+          studentMatchesEnrollmentSandboxBoundary(enrollment, candidate, tutorId)
         ) || null;
-    }
+      }
 
-    if (!existingStudent) {
-      const { data } = await supabase
-        .from("students")
-        .select("*")
-        .eq("parent_id", enrollment.user_id)
-        .eq("tutor_id", tutorId)
-        .limit(2);
+      if (!existingStudent) {
+        const result = await pool.query(
+          `SELECT * FROM public.students
+            WHERE parent_id::text = $1::text
+              AND tutor_id::text = $2::text
+            ORDER BY updated_at DESC NULLS LAST
+            LIMIT 2`,
+          [enrollment.user_id, tutorId],
+        );
+        const compatibleStudents = result.rows.filter((candidate: any) =>
+          studentMatchesEnrollmentSandboxBoundary(enrollment, candidate, tutorId)
+        );
+        if (compatibleStudents.length === 1) {
+          existingStudent = compatibleStudents[0] || null;
+        }
+      }
+    } else {
+      if (enrollment.assigned_student_id) {
+        const { data } = await supabase
+          .from("students")
+          .select("*")
+          .eq("id", enrollment.assigned_student_id)
+          .maybeSingle();
+        existingStudent = data;
+      }
 
-      const compatibleStudents = (data || []).filter((student: any) =>
-        studentMatchesEnrollmentSandboxBoundary(enrollment, student, tutorId)
-      );
+      if (!existingStudent && enrollment.id) {
+        const { data } = await supabase
+          .from("students")
+          .select("*")
+          .eq("parent_enrollment_id", enrollment.id)
+          .order("updated_at", { ascending: false })
+          .limit(1);
+        existingStudent =
+          (data || []).find((candidate: any) =>
+            studentMatchesEnrollmentSandboxBoundary(enrollment, candidate, tutorId)
+          ) || null;
+      }
 
-      if (compatibleStudents.length === 1) {
-        existingStudent = compatibleStudents[0] || null;
+      if (!existingStudent) {
+        const { data } = await supabase
+          .from("students")
+          .select("*")
+          .eq("parent_id", enrollment.user_id)
+          .eq("tutor_id", tutorId)
+          .eq("name", enrollment.student_full_name)
+          .order("updated_at", { ascending: false })
+          .limit(1);
+        existingStudent =
+          (data || []).find((candidate: any) =>
+            studentMatchesEnrollmentSandboxBoundary(enrollment, candidate, tutorId)
+          ) || null;
+      }
+
+      if (!existingStudent && enrollment.parent_email) {
+        const { data } = await supabase
+          .from("students")
+          .select("*")
+          .eq("parent_contact", enrollment.parent_email)
+          .eq("tutor_id", tutorId)
+          .eq("name", enrollment.student_full_name)
+          .order("updated_at", { ascending: false })
+          .limit(1);
+        existingStudent =
+          (data || []).find((candidate: any) =>
+            studentMatchesEnrollmentSandboxBoundary(enrollment, candidate, tutorId)
+          ) || null;
+      }
+
+      if (!existingStudent) {
+        const { data } = await supabase
+          .from("students")
+          .select("*")
+          .eq("parent_id", enrollment.user_id)
+          .eq("tutor_id", tutorId)
+          .limit(2);
+
+        const compatibleStudents = (data || []).filter((candidate: any) =>
+          studentMatchesEnrollmentSandboxBoundary(enrollment, candidate, tutorId)
+        );
+
+        if (compatibleStudents.length === 1) {
+          existingStudent = compatibleStudents[0] || null;
+        }
       }
     }
 
@@ -11231,18 +11301,43 @@ export async function registerRoutes(app: Express): Promise<Server> {
         existingStudent.parent_enrollment_id !== studentPayload.parent_enrollment_id;
 
       if (needsUpdate) {
-        const { data: updatedStudent, error: updateError } = await supabase
-          .from("students")
-          .update(studentPayload)
-          .eq("id", existingStudent.id)
-          .select("*")
-          .maybeSingle();
+        if (isEmergencyDbMode()) {
+          const result = await pool.query(
+            `UPDATE public.students
+                SET name = $1,
+                    grade = $2,
+                    parent_contact = $3,
+                    tutor_id = $4,
+                    parent_id = $5,
+                    parent_enrollment_id = $6,
+                    updated_at = now()
+              WHERE id::text = $7::text
+              RETURNING *`,
+            [
+              studentPayload.name,
+              studentPayload.grade,
+              studentPayload.parent_contact,
+              studentPayload.tutor_id,
+              studentPayload.parent_id,
+              studentPayload.parent_enrollment_id,
+              existingStudent.id,
+            ],
+          );
+          existingStudent = result.rows[0] || existingStudent;
+        } else {
+          const { data: updatedStudent, error: updateError } = await supabase
+            .from("students")
+            .update(studentPayload)
+            .eq("id", existingStudent.id)
+            .select("*")
+            .maybeSingle();
 
-        if (updateError) {
-          throw updateError;
+          if (updateError) {
+            throw updateError;
+          }
+
+          existingStudent = updatedStudent || existingStudent;
         }
-
-        existingStudent = updatedStudent || existingStudent;
       }
     } else {
       const createdStudent = await storage.createStudent({
@@ -11259,10 +11354,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
 
     if (existingStudent?.id && enrollment.id && enrollment.assigned_student_id !== existingStudent.id) {
-      const { error: linkError } = await supabase
-        .from("parent_enrollments")
-        .update({ assigned_student_id: existingStudent.id, updated_at: new Date().toISOString() })
-        .eq("id", enrollment.id);
+      let linkError: any = null;
+      if (isEmergencyDbMode()) {
+        try {
+          await pool.query(
+            `UPDATE public.parent_enrollments
+                SET assigned_student_id = $1,
+                    updated_at = $2
+              WHERE id::text = $3::text
+                AND assigned_tutor_id::text = $4::text
+                AND user_id::text = $5::text`,
+            [existingStudent.id, new Date().toISOString(), enrollment.id, tutorId, enrollment.user_id],
+          );
+        } catch (queryError) {
+          linkError = queryError;
+        }
+      } else {
+        const { error } = await supabase
+          .from("parent_enrollments")
+          .update({ assigned_student_id: existingStudent.id, updated_at: new Date().toISOString() })
+          .eq("id", enrollment.id);
+        linkError = error;
+      }
 
       if (linkError) {
         // Some deployments don't yet have assigned_student_id on parent_enrollments.
@@ -29959,16 +30072,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const operationalMode = await getTutorOperationalMode(tutorId);
       let confirmedIntroSession: any = null;
       if (proposalRequiresConfirmedIntroSession(operationalMode)) {
-        const { data, error } = await supabase
-          .from("scheduled_sessions")
-          .select("id, status, type, tutor_id, student_id, created_at")
-          .eq("student_id", studentId)
-          .eq("tutor_id", tutorId)
-          .eq("type", "intro")
-          .in("status", ["confirmed", "ready", "live", "completed"])
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
+        let data: any = null;
+        let error: any = null;
+        if (isEmergencyDbMode()) {
+          try {
+            const result = await pool.query(
+              `SELECT id, status, type, tutor_id, student_id, created_at
+                 FROM public.scheduled_sessions
+                WHERE student_id::text = $1::text
+                  AND tutor_id::text = $2::text
+                  AND type = 'intro'
+                  AND status IN ('confirmed', 'ready', 'live', 'completed')
+                ORDER BY created_at DESC NULLS LAST
+                LIMIT 1`,
+              [studentId, tutorId],
+            );
+            data = result.rows[0] || null;
+          } catch (queryError) {
+            error = queryError;
+          }
+        } else {
+          const result = await supabase
+            .from("scheduled_sessions")
+            .select("id, status, type, tutor_id, student_id, created_at")
+            .eq("student_id", studentId)
+            .eq("tutor_id", tutorId)
+            .eq("type", "intro")
+            .in("status", ["confirmed", "ready", "live", "completed"])
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          data = result.data;
+          error = result.error;
+        }
 
         if (error) {
           console.error("Error validating confirmed intro session before proposal:", error);
@@ -29982,13 +30118,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Tie proposal generation to latest intro drill result for this tutor+student.
-      const { data: latestIntroDrills, error: introDrillError } = await supabase
-        .from("intro_session_drills")
-        .select("id, drill, submitted_at, scheduled_session_id")
-        .eq("student_id", studentId)
-        .eq("tutor_id", tutorId)
-        .order("submitted_at", { ascending: false })
-        .limit(20);
+      let latestIntroDrills: any[] | null = null;
+      let introDrillError: any = null;
+      if (isEmergencyDbMode()) {
+        try {
+          const result = await pool.query(
+            `SELECT id, drill, submitted_at, scheduled_session_id
+               FROM public.intro_session_drills
+              WHERE student_id::text = $1::text
+                AND tutor_id::text = $2::text
+              ORDER BY submitted_at DESC NULLS LAST
+              LIMIT 20`,
+            [studentId, tutorId],
+          );
+          latestIntroDrills = result.rows;
+        } catch (queryError) {
+          introDrillError = queryError;
+        }
+      } else {
+        const result = await supabase
+          .from("intro_session_drills")
+          .select("id, drill, submitted_at, scheduled_session_id")
+          .eq("student_id", studentId)
+          .eq("tutor_id", tutorId)
+          .order("submitted_at", { ascending: false })
+          .limit(20);
+        latestIntroDrills = result.data;
+        introDrillError = result.error;
+      }
 
       if (introDrillError) {
         console.error("Error fetching latest intro drill for proposal:", introDrillError);
@@ -30066,9 +30223,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const diagnosisRunResult = await pool.query(
           `SELECT id
              FROM public.response_integrity_diagnosis_runs
-            WHERE id::text = $1
-              AND student_id = $2
-              AND tutor_id = $3
+            WHERE id::text = $1::text
+              AND student_id::text = $2::text
+              AND tutor_id::text = $3::text
               AND status = 'completed'
               AND source_drill_id::text = id::text
             LIMIT 1`,
@@ -30143,13 +30300,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
         null;
 
       if (!actualEnrollmentId && normalizedStudent?.parentId) {
-        const { data: enrollmentByParentAndTutor, error: parentTutorLookupError } = await supabase
-          .from("parent_enrollments")
-          .select("id, assigned_tutor_id, user_id, student_full_name, student_grade")
-          .eq("user_id", normalizedStudent.parentId)
-          .eq("assigned_tutor_id", tutorId)
-          .order("updated_at", { ascending: false })
-          .limit(5);
+        let enrollmentByParentAndTutor: any[] | null = null;
+        let parentTutorLookupError: any = null;
+        if (isEmergencyDbMode()) {
+          try {
+            const result = await pool.query(
+              `SELECT id, assigned_tutor_id, user_id, student_full_name, student_grade
+                 FROM public.parent_enrollments
+                WHERE user_id::text = $1::text
+                  AND assigned_tutor_id::text = $2::text
+                ORDER BY updated_at DESC NULLS LAST
+                LIMIT 5`,
+              [normalizedStudent.parentId, tutorId],
+            );
+            enrollmentByParentAndTutor = result.rows;
+          } catch (queryError) {
+            parentTutorLookupError = queryError;
+          }
+        } else {
+          const result = await supabase
+            .from("parent_enrollments")
+            .select("id, assigned_tutor_id, user_id, student_full_name, student_grade")
+            .eq("user_id", normalizedStudent.parentId)
+            .eq("assigned_tutor_id", tutorId)
+            .order("updated_at", { ascending: false })
+            .limit(5);
+          enrollmentByParentAndTutor = result.data;
+          parentTutorLookupError = result.error;
+        }
 
         if (parentTutorLookupError) {
           console.error("Error looking up enrollment by parent+tutor:", parentTutorLookupError);
@@ -30173,12 +30351,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (!actualEnrollmentId) {
-        const { data: enrollmentByAssignedStudent, error: assignedStudentLookupError } = await supabase
-          .from("parent_enrollments")
-          .select("id, status, current_step, assigned_tutor_id, assigned_student_id, user_id")
-          .eq("assigned_student_id", studentId)
-          .eq("assigned_tutor_id", tutorId)
-          .maybeSingle();
+        let enrollmentByAssignedStudent: any = null;
+        let assignedStudentLookupError: any = null;
+        if (isEmergencyDbMode()) {
+          try {
+            const result = await pool.query(
+              `SELECT id, status, current_step, assigned_tutor_id, assigned_student_id, user_id
+                 FROM public.parent_enrollments
+                WHERE assigned_student_id::text = $1::text
+                  AND assigned_tutor_id::text = $2::text
+                LIMIT 2`,
+              [studentId, tutorId],
+            );
+            if (result.rows.length > 1) {
+              assignedStudentLookupError = new Error("Multiple parent enrollments match this assigned student");
+            } else {
+              enrollmentByAssignedStudent = result.rows[0] || null;
+            }
+          } catch (queryError: any) {
+            assignedStudentLookupError = queryError;
+          }
+        } else {
+          const result = await supabase
+            .from("parent_enrollments")
+            .select("id, status, current_step, assigned_tutor_id, assigned_student_id, user_id")
+            .eq("assigned_student_id", studentId)
+            .eq("assigned_tutor_id", tutorId)
+            .maybeSingle();
+          enrollmentByAssignedStudent = result.data;
+          assignedStudentLookupError = result.error;
+        }
 
         if (
           assignedStudentLookupError &&
@@ -30267,9 +30469,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const currentTopicsText = resolvedCurrentTopics.join(", ");
-      const { data: proposalData, error } = await supabase
-        .from("onboarding_proposals")
-        .insert({
+      const proposalRecord = {
           enrollment_id: actualEnrollmentId,
           tutor_id: tutorId,
           student_id: studentId,
@@ -30302,21 +30502,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
           sent_at: new Date().toISOString(),
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
-        })
-        .select()
-        .single();
+      };
+      let proposalData: any = null;
+      let proposalError: any = null;
+      if (isEmergencyDbMode()) {
+        try {
+          const columns = Object.keys(proposalRecord);
+          const values = Object.values(proposalRecord);
+          const result = await pool.query(
+            `INSERT INTO public.onboarding_proposals (${columns.join(", ")})
+             VALUES (${values.map((_, index) => `$${index + 1}`).join(", ")})
+             RETURNING *`,
+            values,
+          );
+          proposalData = result.rows[0] || null;
+          if (!proposalData) proposalError = new Error("Proposal insert returned no row");
+        } catch (queryError) {
+          proposalError = queryError;
+        }
+      } else {
+        const result = await supabase
+          .from("onboarding_proposals")
+          .insert(proposalRecord)
+          .select()
+          .single();
+        proposalData = result.data;
+        proposalError = result.error;
+      }
 
-      if (error) {
+      if (proposalError) {
         console.error("Error creating proposal:", {
-          code: (error as any)?.code || null,
-          message: error.message,
-          details: (error as any)?.details || null,
-          hint: (error as any)?.hint || null,
+          code: (proposalError as any)?.code || null,
+          message: (proposalError as any)?.message || String(proposalError),
+          details: (proposalError as any)?.details || null,
+          hint: (proposalError as any)?.hint || null,
         });
         return res.status(500).json({
           message: "Failed to create proposal",
-          detail: error.message,
-          code: (error as any)?.code || undefined,
+          detail: (proposalError as any)?.message || String(proposalError),
+          code: (proposalError as any)?.code || undefined,
         });
       }
 

@@ -3,6 +3,13 @@ import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
 import { pool } from "./db";
+import {
+  resolveSandboxRepPrescription,
+  sandboxRepConflict,
+  sandboxRepFingerprint,
+  withSandboxRepTransaction,
+  type SandboxRepDb,
+} from "./sandboxRepPrescriptions";
 import { sandboxPreparationFingerprint } from "./sandboxPreparationFingerprint";
 import { activateApprovedSandboxModelTransition } from "./sandboxModelTransition";
 import { loadTutorOperationalModeAuthority } from "./tutorOperationalModeAuthority";
@@ -140,6 +147,7 @@ type SandboxTruthRow = {
 };
 
 type SandboxTrajectoryBundle = {
+  revision?: string;
   trajectory: SandboxTrajectoryRow;
   truth: SandboxTruthRow;
 };
@@ -251,7 +259,7 @@ async function loadSandboxScheduledTrainingSession(input: {
   tutorId: string;
   studentId: string;
   allowCompleted?: boolean;
-}) {
+}, db?: SandboxRepDb) {
   const scheduledSessionId = String(input.scheduledSessionId || "").trim();
   if (!scheduledSessionId) {
     throw httpError(
@@ -260,14 +268,14 @@ async function loadSandboxScheduledTrainingSession(input: {
     );
   }
 
-  const result = await pool.query(
+  const result = await (db ?? pool).query(
     `SELECT id, parent_id, tutor_id, student_id, type, status
        FROM public.scheduled_sessions
       WHERE id::text = $1::text
         AND tutor_id::text = $2::text
         AND student_id::text = $3::text
         AND type = 'training'
-      LIMIT 1`,
+      LIMIT 1 ${db ? "FOR UPDATE" : ""}`,
     [scheduledSessionId, input.tutorId, input.studentId],
   );
   const session = result.rows[0] as SandboxScheduledTrainingSession | undefined;
@@ -294,150 +302,140 @@ async function completeSandboxScheduledTrainingSession(input: {
   studentId: string;
   trajectoryId: string;
   sandboxSessionNumber: number;
-}) {
+}, db: SandboxRepDb) {
   const scheduledSessionId = String(input.scheduledSessionId || "").trim();
   if (!scheduledSessionId) return null;
 
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const result = await client.query(
-      `SELECT id, parent_id, tutor_id, student_id, type, status
-         FROM public.scheduled_sessions
+  const result = await db.query(
+    `SELECT id, parent_id, tutor_id, student_id, type, status
+       FROM public.scheduled_sessions
+      WHERE id::text = $1::text
+        AND tutor_id::text = $2::text
+        AND student_id::text = $3::text
+        AND type = 'training'
+      FOR UPDATE`,
+    [scheduledSessionId, input.tutorId, input.studentId],
+  );
+  const session = result.rows[0] as SandboxScheduledTrainingSession | undefined;
+  if (!session) {
+    throw httpError(404, "The selected Sandbox training lesson could not be found.");
+  }
+  if (!["confirmed", "ready", "live", "completed"].includes(String(session.status || ""))) {
+    throw httpError(
+      409,
+      "The selected Sandbox training lesson is no longer available for completion.",
+    );
+  }
+
+  const completedAt = new Date().toISOString();
+  if (String(session.status) !== "completed") {
+    await db.query(
+      `UPDATE public.scheduled_sessions
+          SET status = 'completed',
+              attendance_status = 'both_joined',
+              recording_status = 'manual_not_tracked',
+              transcript_status = 'manual_not_tracked',
+              updated_at = $4::timestamptz
         WHERE id::text = $1::text
           AND tutor_id::text = $2::text
-          AND student_id::text = $3::text
-          AND type = 'training'
-        FOR UPDATE`,
-      [scheduledSessionId, input.tutorId, input.studentId],
+          AND student_id::text = $3::text`,
+      [scheduledSessionId, input.tutorId, input.studentId, completedAt],
     );
-    const session = result.rows[0] as SandboxScheduledTrainingSession | undefined;
-    if (!session) {
-      throw httpError(404, "The selected Sandbox training lesson could not be found.");
-    }
-    if (!["confirmed", "ready", "live", "completed"].includes(String(session.status || ""))) {
-      throw httpError(
-        409,
-        "The selected Sandbox training lesson is no longer available for completion.",
-      );
-    }
-
-    const completedAt = new Date().toISOString();
-    if (String(session.status) !== "completed") {
-      await client.query(
-        `UPDATE public.scheduled_sessions
-            SET status = 'completed',
-                attendance_status = 'both_joined',
-                recording_status = 'manual_not_tracked',
-                transcript_status = 'manual_not_tracked',
-                updated_at = $4::timestamptz
-          WHERE id::text = $1::text
-            AND tutor_id::text = $2::text
-            AND student_id::text = $3::text`,
-        [scheduledSessionId, input.tutorId, input.studentId, completedAt],
-      );
-    }
-
-    const enrollmentResult = await client.query(
-      `SELECT parent_enrollment_id
-         FROM public.students
-        WHERE id::text = $1::text
-        LIMIT 1`,
-      [input.studentId],
-    );
-    const enrollmentId = String(enrollmentResult.rows[0]?.parent_enrollment_id || "").trim() || null;
-
-    const billingEventInsert = await client.query(
-      `INSERT INTO public.session_billing_events (
-         session_id, parent_id, student_id, enrollment_id, event_type,
-         actor_role, actor_id, billing_impact, credits_delta,
-         reason_codes, reason_note, metadata, is_sandbox, effective_at, created_at
-       )
-       SELECT
-         $1, $2, $3, $4, 'sandbox_training_completed',
-         'tutor', $5, 'consume', 1,
-         '["sandbox_training_completed"]'::jsonb,
-         'Stateful Sandbox Training session completed',
-         jsonb_build_object(
-           'evidence_scope', 'sandbox',
-           'trajectory_id', $6::text,
-           'sandbox_session_number', $7::int
-         ),
-         true, $8::timestamptz, $8::timestamptz
-       WHERE NOT EXISTS (
-         SELECT 1
-           FROM public.session_billing_events
-          WHERE session_id = $1
-            AND event_type = 'sandbox_training_completed'
-       )
-       RETURNING id`,
-      [
-        scheduledSessionId,
-        String(session.parent_id || ""),
-        input.studentId,
-        enrollmentId,
-        input.tutorId,
-        input.trajectoryId,
-        input.sandboxSessionNumber,
-        completedAt,
-      ],
-    );
-
-    let programProgress: null | {
-      sessionQuota: number;
-      sessionsUsed: number;
-      sessionsRemaining: number;
-    } = null;
-
-    if (billingEventInsert.rowCount && billingEventInsert.rowCount > 0) {
-      const progressResult = await client.query(
-        `WITH target AS (
-           SELECT id
-             FROM public.membership_months
-            WHERE parent_id::text = $1::text
-              AND student_id::text = $2::text
-              AND is_sandbox = true
-              AND status = 'active'
-            ORDER BY month_start DESC, updated_at DESC
-            LIMIT 1
-         )
-         UPDATE public.membership_months membership
-            SET sessions_used = LEAST(membership.session_quota, membership.sessions_used + 1),
-                sessions_remaining = GREATEST(
-                  0,
-                  membership.session_quota - LEAST(membership.session_quota, membership.sessions_used + 1)
-                ),
-                updated_at = $3::timestamptz
-           FROM target
-          WHERE membership.id = target.id
-          RETURNING membership.session_quota, membership.sessions_used, membership.sessions_remaining`,
-        [String(session.parent_id || ""), input.studentId, completedAt],
-      );
-      const progress = progressResult.rows[0];
-      if (progress) {
-        programProgress = {
-          sessionQuota: Number(progress.session_quota || 0),
-          sessionsUsed: Number(progress.sessions_used || 0),
-          sessionsRemaining: Number(progress.sessions_remaining || 0),
-        };
-      }
-    }
-
-    await client.query("COMMIT");
-    return {
-      id: scheduledSessionId,
-      status: "completed" as const,
-      completedAt,
-      parentId: String(session.parent_id || ""),
-      enrollmentId,
-      programProgress,
-    };
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
   }
+
+  const enrollmentResult = await db.query(
+    `SELECT parent_enrollment_id
+       FROM public.students
+      WHERE id::text = $1::text
+      LIMIT 1`,
+    [input.studentId],
+  );
+  const enrollmentId = String(enrollmentResult.rows[0]?.parent_enrollment_id || "").trim() || null;
+
+  const billingEventInsert = await db.query(
+    `INSERT INTO public.session_billing_events (
+       session_id, parent_id, student_id, enrollment_id, event_type,
+       actor_role, actor_id, billing_impact, credits_delta,
+       reason_codes, reason_note, metadata, is_sandbox, effective_at, created_at
+     )
+     SELECT
+       $1::text, $2, $3, $4, 'sandbox_training_completed',
+       'tutor', $5, 'consume', 1,
+       '["sandbox_training_completed"]'::jsonb,
+       'Stateful Sandbox Training session completed',
+       jsonb_build_object(
+         'evidence_scope', 'sandbox',
+         'trajectory_id', $6::text,
+         'sandbox_session_number', $7::int
+       ),
+       true, $8::timestamptz, $8::timestamptz
+     WHERE NOT EXISTS (
+       SELECT 1
+         FROM public.session_billing_events
+        WHERE session_id::text = $1::text
+          AND event_type = 'sandbox_training_completed'
+     )
+     RETURNING id`,
+    [
+      scheduledSessionId,
+      String(session.parent_id || ""),
+      input.studentId,
+      enrollmentId,
+      input.tutorId,
+      input.trajectoryId,
+      input.sandboxSessionNumber,
+      completedAt,
+    ],
+  );
+
+  let programProgress: null | {
+    sessionQuota: number;
+    sessionsUsed: number;
+    sessionsRemaining: number;
+  } = null;
+
+  if (billingEventInsert.rowCount && billingEventInsert.rowCount > 0) {
+    const progressResult = await db.query(
+      `WITH target AS (
+         SELECT id
+           FROM public.membership_months
+          WHERE parent_id::text = $1::text
+            AND student_id::text = $2::text
+            AND is_sandbox = true
+            AND status = 'active'
+          ORDER BY month_start DESC, updated_at DESC
+          LIMIT 1
+       )
+       UPDATE public.membership_months membership
+          SET sessions_used = LEAST(membership.session_quota, membership.sessions_used + 1),
+              sessions_remaining = GREATEST(
+                0,
+                membership.session_quota - LEAST(membership.session_quota, membership.sessions_used + 1)
+              ),
+              updated_at = $3::timestamptz
+         FROM target
+        WHERE membership.id = target.id
+        RETURNING membership.session_quota, membership.sessions_used, membership.sessions_remaining`,
+      [String(session.parent_id || ""), input.studentId, completedAt],
+    );
+    const progress = progressResult.rows[0];
+    if (progress) {
+      programProgress = {
+        sessionQuota: Number(progress.session_quota || 0),
+        sessionsUsed: Number(progress.sessions_used || 0),
+        sessionsRemaining: Number(progress.sessions_remaining || 0),
+      };
+    }
+  }
+
+  return {
+    id: scheduledSessionId,
+    status: "completed" as const,
+    completedAt,
+    parentId: String(session.parent_id || ""),
+    enrollmentId,
+    programProgress,
+  };
 }
 
 async function persistSandboxStudentTopicState(input: {
@@ -451,16 +449,16 @@ async function persistSandboxStudentTopicState(input: {
   reason: string;
   route: "normal_training" | "targeted_rediagnosis";
   targetedRediagnosisPhase: TopicPhase | null;
-}) {
+}, db: SandboxRepDb) {
   const topic = String(input.topic || "").trim();
   if (!topic) return;
   const separated = normalizeCapabilityProgressionState({phase: input.phase, stability: input.stability, progression: input.progressionAuthority});
 
-  const result = await pool.query(
+  const result = await db.query(
     `SELECT concept_mastery
        FROM public.students
       WHERE id::text = $1::text
-      LIMIT 1`,
+      LIMIT 1 FOR UPDATE`,
     [input.studentId],
   );
   const existing =
@@ -521,7 +519,7 @@ async function persistSandboxStudentTopicState(input: {
   topicConditioning.topics = topics;
   existing.topicConditioning = topicConditioning;
 
-  await pool.query(
+  await db.query(
     `UPDATE public.students
         SET concept_mastery = $2::jsonb
       WHERE id::text = $1::text`,
@@ -654,8 +652,9 @@ async function loadEnvironmentBankVersion(
 
 async function loadActiveEnvironmentBank(
   bankKey = DEFAULT_SANDBOX_ENVIRONMENT_BANK_KEY,
+  db?: SandboxRepDb,
 ): Promise<SandboxEnvironmentBank | null> {
-  const result = await pool.query(
+  const result = await (db ?? pool).query(
     `SELECT bank_key, bank_version, title,
             target_outcomes_per_rep, minimum_outcomes_per_rep, maximum_outcomes_per_rep,
             capability_policy
@@ -664,7 +663,7 @@ async function loadActiveEnvironmentBank(
         AND active = true
         AND COALESCE((capability_policy->>'runtimeEligible')::boolean, true) = true
       ORDER BY bank_version DESC
-      LIMIT 1`,
+      LIMIT 1 ${db ? "FOR SHARE" : ""}`,
     [bankKey],
   );
   const row = result.rows[0];
@@ -702,9 +701,9 @@ async function ensureTrajectory(input: {
   tutorId: string;
   studentId: string;
   bank: SandboxEnvironmentBank;
-}): Promise<SandboxTrajectoryBundle> {
+}, lockedDb?: SandboxRepDb): Promise<SandboxTrajectoryBundle> {
   const selectSql = `
-    SELECT t.*,
+    SELECT t.*, truth.updated_at::text AS truth_revision, t.updated_at::text AS trajectory_revision,
            truth.canonical_phase,
            truth.canonical_stability,
            truth.canonical_progression_authority,
@@ -728,6 +727,7 @@ async function ensureTrajectory(input: {
        AND t.status = 'active'
      ORDER BY t.created_at DESC
      LIMIT 1
+     ${lockedDb ? "FOR UPDATE OF t, truth" : ""}
   `;
   const selectParams = [
     input.tutorAssignmentId,
@@ -739,6 +739,7 @@ async function ensureTrajectory(input: {
 
   const bundleFromRow = (row: any): SandboxTrajectoryBundle => ({
     trajectory: row as SandboxTrajectoryRow,
+    revision: String(row.trajectory_revision) + ":" + String(row.truth_revision),
     truth: {
       trajectory_id: String(row.id),
       canonical_phase: String(row.canonical_phase) as TopicPhase,
@@ -761,6 +762,14 @@ async function ensureTrajectory(input: {
       prior_tracks_diverged: Boolean(row.prior_tracks_diverged),
     },
   });
+
+  if (lockedDb) {
+    const locked = await lockedDb.query(selectSql, selectParams);
+    if (!locked.rows[0]) {
+      throw sandboxRepConflict("SANDBOX_REP_STALE", "The Sandbox trajectory changed. Reload the current rep.");
+    }
+    return bundleFromRow(locked.rows[0]);
+  }
 
   const existing = await pool.query(selectSql, selectParams);
   if (existing.rows[0]) {
@@ -1202,8 +1211,8 @@ async function selectSandboxTopicTrajectory(input: {
   return ensureTrajectory(input);
 }
 
-async function currentSessionEventCount(bundle: SandboxTrajectoryBundle) {
-  const result = await pool.query(
+async function currentSessionEventCount(bundle: SandboxTrajectoryBundle, db: SandboxRepDb = pool) {
+  const result = await db.query(
     `SELECT COUNT(*)::int AS count
        FROM specialist_sandbox_rep_events
       WHERE trajectory_id = $1
@@ -1217,12 +1226,13 @@ async function previousCompletedSessionBoundary(
   bundle: SandboxTrajectoryBundle,
   bank: SandboxEnvironmentBank,
   topic: string,
+  db: SandboxRepDb,
 ) {
   if (bundle.trajectory.session_number <= 1) return null;
-  const currentCount = await currentSessionEventCount(bundle);
+  const currentCount = await currentSessionEventCount(bundle, db);
   if (currentCount > 0) return null;
 
-  const result = await pool.query(
+  const result = await db.query(
     `SELECT current.id, current.session_number, current.phase, current.topic_key, current.specialist_authority,
             current.authority_aligned, current.state_track_aligned, current.completed_at,
             previous.topic_key AS previous_topic_key,
@@ -1296,7 +1306,7 @@ async function previousCompletedSessionBoundary(
     previousTopicKey: row.previous_topic_key,
     previousSpecialistAuthority: previousAuthority,
   });
-  const turns = await loadSessionTurns(bundle, Number(row.session_number));
+  const turns = await loadSessionTurns(bundle, Number(row.session_number), db);
   const responseSnapshot = buildSandboxResponseSnapshot({
     sourceDrillId: String(row.id),
     topic,
@@ -1609,8 +1619,8 @@ async function loadRepOutcomes(input: {
   setId: string;
   repNumber: number;
   behaviorModelVersion: 1 | 2;
-}): Promise<PrivateOutcomeRecord[]> {
-  const result = await pool.query(
+}, db: SandboxRepDb): Promise<PrivateOutcomeRecord[]> {
+  const result = await db.query(
     `SELECT public_ref, definition
        FROM private.specialist_sandbox_rep_outcomes
       WHERE bank_key = $1
@@ -1619,7 +1629,8 @@ async function loadRepOutcomes(input: {
         AND set_id = $4
         AND rep_number = $5
         AND active = true
-      ORDER BY outcome_key ASC`,
+      ORDER BY outcome_key ASC
+      FOR SHARE`,
     [
       input.bank.bankKey,
       input.bank.bankVersion,
@@ -1727,7 +1738,9 @@ async function planNextRep(input: {
   bank: SandboxEnvironmentBank;
   tutorAssignmentId: string;
   tutorId: string;
-}) {
+  scheduledSessionId: string;
+  readiness?: Awaited<ReturnType<typeof readinessFor>>;
+}, db: SandboxRepDb) {
   if (input.bundle.truth.canonical_route === "targeted_rediagnosis") {
     return {
       blockedByRoute: true as const,
@@ -1736,6 +1749,7 @@ async function planNextRep(input: {
   }
 
   const phase = input.bundle.truth.canonical_phase;
+  let timerContractId: string | null = null;
   if (phase === "Controlled Discomfort" || phase === "Time Pressure Stability") {
     const activeTopicKey = input.bundle.trajectory.active_topic_key;
     if (!activeTopicKey) {
@@ -1747,6 +1761,7 @@ async function planNextRep(input: {
     const timerContract = await loadLatestTpsTimerContract({
       studentId: input.bundle.trajectory.student_id,
       topic: activeTopicKey,
+      queryClient: db,
     });
     if (!timerContract) {
       return {
@@ -1754,10 +1769,11 @@ async function planNextRep(input: {
         targetPhase: "Structured Execution" as const,
       };
     }
+    timerContractId = timerContract.contractId;
   }
   const trainingSets = scoredTrainingSets(phase);
   const plan = flattenedRepPlan(phase);
-  const completedInSession = await currentSessionEventCount(input.bundle);
+  const completedInSession = await currentSessionEventCount(input.bundle, db);
   const position = plan[completedInSession];
   if (!position) {
     throw httpError(409, "Sandbox session evidence is complete but session authority has not been resolved.");
@@ -1769,89 +1785,111 @@ async function planNextRep(input: {
     setId: position.set.setId,
     repNumber: position.repNumber,
     behaviorModelVersion: input.bundle.truth.behavior_model_version,
-  });
-  const readiness = await readinessFor({
-    tutorAssignmentId: input.tutorAssignmentId,
-    tutorId: input.tutorId,
-    bank: input.bank,
-  });
-  const qualification = "qualification" in readiness ? readiness.qualification : null;
-  const prerequisiteRequirement = qualification?.coverageRequirements
-    .find((requirement: { key: string; met: boolean }) =>
-      requirement.key === "situation:prerequisite");
-  const targetPrerequisiteOpportunity = hasSandboxDevelopmentPlan(input.bundle.truth.continuity_tags) &&
-    isSandboxDevelopmentPlanEligible({
+  }, db);
+  const { trajectory, truth } = input.bundle;
+  const topicKey = sandboxTopicKey(trajectory.active_topic_key);
+  const eventSequence = trajectory.completed_rep_count + 1;
+  const binding = {
+    trajectoryId: trajectory.id,
+    scheduledSessionId: input.scheduledSessionId,
+    sessionNumber: trajectory.session_number,
+    eventSequence,
+    topicKey,
+    fingerprint: sandboxRepFingerprint({
+      revision: input.bundle.revision,
+      scheduledSessionId: input.scheduledSessionId,
+      topicKey,
       bankKey: input.bank.bankKey,
       bankVersion: input.bank.bankVersion,
-      behaviorModelVersion: input.bundle.truth.behavior_model_version,
-    }) &&
-    phase !== "Clarity" &&
-    qualification?.sourceStatus === "available" &&
-    prerequisiteRequirement != null && !prerequisiteRequirement.met;
-  let seenPrerequisiteOpportunityKeys: string[] = [];
-  if (targetPrerequisiteOpportunity) {
-    const seen = await pool.query(
-      `SELECT DISTINCT trajectory.bank_key, trajectory.bank_version, r.phase, r.set_id, r.rep_number,
-              t.outcome_key, t.outcome_version
-         FROM public.specialist_sandbox_rep_events r
-         JOIN private.specialist_sandbox_rep_event_truth t ON t.event_id = r.id
-         JOIN public.specialist_sandbox_trajectories trajectory ON trajectory.id = r.trajectory_id
-        WHERE r.tutor_assignment_id = $1 AND r.tutor_id = $2
-          AND t.canonical_prerequisite_sentinel IS NOT NULL`,
-      [input.tutorAssignmentId, input.tutorId],
-    );
-    seenPrerequisiteOpportunityKeys = seen.rows.map((row) => sandboxTrainingOpportunityKey({
-      bankKey: String(row.bank_key), bankVersion: Number(row.bank_version),
-      phase: String(row.phase), setId: String(row.set_id), repNumber: Number(row.rep_number),
-      outcomeKey: String(row.outcome_key), outcomeVersion: Number(row.outcome_version),
-    }));
-  }
-  const selected = selectSandboxOutcome({
-    seed: input.bundle.truth.trajectory_seed,
-    outcomes: privateOutcomes.map((item) => item.definition),
-    context: {
-      canonicalPhase: input.bundle.truth.canonical_phase,
-      canonicalStability: input.bundle.truth.canonical_stability,
-      prescribedPhase: phase,
-      setId: position.set.setId,
-      repNumber: position.repNumber,
-      sequenceNumber: input.bundle.trajectory.completed_rep_count + 1,
-      previousTrajectoryClass: input.bundle.truth.previous_trajectory_class,
-      behaviorModelVersion: input.bundle.truth.behavior_model_version,
-      continuityTags: input.bundle.truth.continuity_tags,
-      developmentCoverageTarget: targetPrerequisiteOpportunity ? "prerequisite" : undefined,
-      developmentBankKey: input.bank.bankKey,
-      developmentBankVersion: input.bank.bankVersion,
-      seenPrerequisiteOpportunityKeys,
-      developmentTopicKey: sandboxTopicKey(input.bundle.trajectory.active_topic_key),
-      developmentRepIndex: completedInSession,
-      earliestUnsupportedCapability:
-        readiness.policyAvailable ? readiness.earliestUnsupportedCapability : null,
-      recentOutcomeKeys: input.bundle.truth.recent_outcome_keys,
-    },
-  });
-  const selectedRecord = privateOutcomes.find(
-    (item) => item.definition.key === selected.key && item.definition.version === selected.version,
-  );
-  if (!selectedRecord) throw new Error("Selected Sandbox outcome could not be resolved.");
-
-  const eventSequence = input.bundle.trajectory.completed_rep_count + 1;
-  // Revisions to simulated student conduct must not reuse the form identity
-  // of a previously displayed response. Legacy V1 identities stay byte-for-byte
-  // unchanged; V2 forces a fresh form after a reviewed narrative revision.
-  const eventFormId = digest(
-    [
-      "sandbox-rep-form-v2",
-      input.bundle.trajectory.id,
-      input.bundle.trajectory.session_number,
+      sessionNumber: trajectory.session_number,
       eventSequence,
-      selectedRecord.publicRef,
-      ...(input.bundle.truth.behavior_model_version === 2
-        ? ["narrative-v" + SANDBOX_BEHAVIOR_NARRATIVE_VERSION,
-            "observation-protocol-v" + SANDBOX_TRAINING_OBSERVATION_PROTOCOL_VERSION]
-        : ["v1-retired-fictional-exceptions-v1"]),
-    ].join(":"),
-  ).slice(0, 32);
+      phase,
+      set: position.set,
+      repNumber: position.repNumber,
+      fields: projectRepFields(phase, position.set, position.repNumber),
+      timerContractId,
+      model: truth.behavior_model_version,
+      narrativeVersion: SANDBOX_BEHAVIOR_NARRATIVE_VERSION,
+      observationProtocol: SANDBOX_TRAINING_OBSERVATION_PROTOCOL_VERSION,
+    }),
+  };
+  const consumed = await db.query(
+    `SELECT scheduled_session_id FROM private.specialist_sandbox_rep_prescriptions
+      WHERE trajectory_id = $1 AND session_number = $2 AND receipt IS NOT NULL
+      ORDER BY event_sequence LIMIT 1`,
+    [trajectory.id, trajectory.session_number],
+  );
+  if (consumed.rows[0] && consumed.rows[0].scheduled_session_id !== input.scheduledSessionId) {
+    throw sandboxRepConflict("SANDBOX_REP_STALE", "Continue this Sandbox session from the lesson where its first rep was recorded.");
+  }
+
+  const readiness = input.readiness;
+  const choose = readiness ? async () => {
+    const qualification = "qualification" in readiness ? readiness.qualification : null;
+    const prerequisiteRequirement = qualification?.coverageRequirements
+      .find((requirement: { key: string; met: boolean }) =>
+        requirement.key === "situation:prerequisite");
+    const targetPrerequisiteOpportunity = hasSandboxDevelopmentPlan(input.bundle.truth.continuity_tags) &&
+      isSandboxDevelopmentPlanEligible({
+        bankKey: input.bank.bankKey,
+        bankVersion: input.bank.bankVersion,
+        behaviorModelVersion: input.bundle.truth.behavior_model_version,
+      }) &&
+      phase !== "Clarity" &&
+      qualification?.sourceStatus === "available" &&
+      prerequisiteRequirement != null && !prerequisiteRequirement.met;
+    let seenPrerequisiteOpportunityKeys: string[] = [];
+    if (targetPrerequisiteOpportunity) {
+      const seen = await db.query(
+        `SELECT DISTINCT trajectory.bank_key, trajectory.bank_version, r.phase, r.set_id, r.rep_number,
+                t.outcome_key, t.outcome_version
+           FROM public.specialist_sandbox_rep_events r
+           JOIN private.specialist_sandbox_rep_event_truth t ON t.event_id = r.id
+           JOIN public.specialist_sandbox_trajectories trajectory ON trajectory.id = r.trajectory_id
+          WHERE r.tutor_assignment_id = $1 AND r.tutor_id = $2
+            AND t.canonical_prerequisite_sentinel IS NOT NULL`,
+        [input.tutorAssignmentId, input.tutorId],
+      );
+      seenPrerequisiteOpportunityKeys = seen.rows.map((row) => sandboxTrainingOpportunityKey({
+        bankKey: String(row.bank_key), bankVersion: Number(row.bank_version),
+        phase: String(row.phase), setId: String(row.set_id), repNumber: Number(row.rep_number),
+        outcomeKey: String(row.outcome_key), outcomeVersion: Number(row.outcome_version),
+      }));
+    }
+    const selected = selectSandboxOutcome({
+      seed: input.bundle.truth.trajectory_seed,
+      outcomes: privateOutcomes.map((item) => item.definition),
+      context: {
+        canonicalPhase: input.bundle.truth.canonical_phase,
+        canonicalStability: input.bundle.truth.canonical_stability,
+        prescribedPhase: phase,
+        setId: position.set.setId,
+        repNumber: position.repNumber,
+        sequenceNumber: input.bundle.trajectory.completed_rep_count + 1,
+        previousTrajectoryClass: input.bundle.truth.previous_trajectory_class,
+        behaviorModelVersion: input.bundle.truth.behavior_model_version,
+        continuityTags: input.bundle.truth.continuity_tags,
+        developmentCoverageTarget: targetPrerequisiteOpportunity ? "prerequisite" : undefined,
+        developmentBankKey: input.bank.bankKey,
+        developmentBankVersion: input.bank.bankVersion,
+        seenPrerequisiteOpportunityKeys,
+        developmentTopicKey: sandboxTopicKey(input.bundle.trajectory.active_topic_key),
+        developmentRepIndex: completedInSession,
+        earliestUnsupportedCapability:
+          readiness.policyAvailable ? readiness.earliestUnsupportedCapability : null,
+        recentOutcomeKeys: input.bundle.truth.recent_outcome_keys,
+      },
+    });
+    const selectedRecord = privateOutcomes.find(
+      (item) => item.definition.key === selected.key && item.definition.version === selected.version,
+    );
+    if (!selectedRecord) throw new Error("Selected Sandbox outcome could not be resolved.");
+
+    return selectedRecord;
+  } : undefined;
+  const prescription = await resolveSandboxRepPrescription({
+    db, binding, outcomes: privateOutcomes, choose,
+  });
 
   return {
     blockedByRoute: false as const,
@@ -1860,17 +1898,16 @@ async function planNextRep(input: {
     setIndex:
       trainingSets.findIndex((set) => set.setId === position.set.setId) + 1,
     setCount: trainingSets.length,
-    selected,
-    selectedRecord,
+    selected: prescription.outcome.definition,
+    selectedRecord: prescription.outcome,
     completedInSession,
     totalRepsInSession: plan.length,
     eventSequence,
-    eventFormId,
-    readiness,
+    eventFormId: prescription.formId,
   };
 }
 
-export async function prepareSandboxEnvironment(input: {
+type PrepareSandboxInput = {
   tutorAssignmentId: string;
   tutorId: string;
   studentId: string;
@@ -1878,49 +1915,78 @@ export async function prepareSandboxEnvironment(input: {
   requestedSessionNumber?: number | null;
   scheduledSessionId?: string | null;
   topic?: string | null;
-}) {
+  resumeOnly?: boolean;
+};
+
+export async function prepareSandboxEnvironment(input: PrepareSandboxInput) {
   const sandboxStudent = await assertSandboxAccess(input);
   const bank = await loadActiveEnvironmentBank(input.bankKey);
   if (!bank) throw httpError(404, "No active stateful Sandbox environment bank is available.");
-  const initialBundle = await ensureTrajectory({
-    tutorAssignmentId: input.tutorAssignmentId,
-    tutorId: input.tutorId,
-    studentId: input.studentId,
-    bank,
-  });
-  const boundScheduledSession = await loadSandboxScheduledTrainingSession({
-    scheduledSessionId: input.scheduledSessionId,
-    tutorId: input.tutorId,
-    studentId: input.studentId,
-    allowCompleted: true,
-  });
-  // A completed booking may be reopened for read-only history, but must never
-  // move the simulated student to a different topic.
-  if (String(boundScheduledSession.status || "") === "completed" &&
-      sandboxTopicKey(initialBundle.trajectory.active_topic_key) !== sandboxTopicKey(input.topic)) {
-    throw httpError(409, "This completed Sandbox booking belongs to an earlier topic. Return to the Pod to select the next confirmed lesson.");
+  if (!input.resumeOnly) {
+    const initialBundle = await ensureTrajectory({
+      tutorAssignmentId: input.tutorAssignmentId,
+      tutorId: input.tutorId,
+      studentId: input.studentId,
+      bank,
+    });
+    const boundScheduledSession = await loadSandboxScheduledTrainingSession({
+      scheduledSessionId: input.scheduledSessionId,
+      tutorId: input.tutorId,
+      studentId: input.studentId,
+      allowCompleted: true,
+    });
+    // A completed booking may be reopened for read-only history, but must never
+    // move the simulated student to a different topic.
+    if (String(boundScheduledSession.status || "") === "completed" &&
+        sandboxTopicKey(initialBundle.trajectory.active_topic_key) !== sandboxTopicKey(input.topic)) {
+      throw httpError(409, "This completed Sandbox booking belongs to an earlier topic. Return to the Pod to select the next confirmed lesson.");
+    }
+    await selectSandboxTopicTrajectory({
+      tutorAssignmentId: input.tutorAssignmentId,
+      tutorId: input.tutorId,
+      studentId: input.studentId,
+      bank,
+      bundle: initialBundle,
+      topic: input.topic,
+    });
   }
-  let bundle = await selectSandboxTopicTrajectory({
-    tutorAssignmentId: input.tutorAssignmentId,
-    tutorId: input.tutorId,
-    studentId: input.studentId,
-    bank,
-    bundle: initialBundle,
-    topic: input.topic,
-  });
 
-  // A failed finalization must never strand a complete set of accepted reps.
+  // The qualification adapter can report missing optional sources independently.
+  // Read it before acquiring a trajectory lock so it cannot abort this transaction.
+  const readiness = await readinessFor({ ...input, bank });
+  return withSandboxRepTransaction(pool, (db) =>
+    prepareCurrentSandboxRep({ input, bank, sandboxStudent, readiness, db }),
+  );
+}
+
+async function prepareCurrentSandboxRep({ input, bank, sandboxStudent, readiness, db }: {
+  input: PrepareSandboxInput;
+  bank: SandboxEnvironmentBank;
+  sandboxStudent: Awaited<ReturnType<typeof assertSandboxAccess>>;
+  readiness: Awaited<ReturnType<typeof readinessFor>>;
+  db: SandboxRepDb;
+}) {
+  const activeBank = await loadActiveEnvironmentBank(bank.bankKey, db);
+  if (activeBank?.bankVersion !== bank.bankVersion) {
+    throw sandboxRepConflict("SANDBOX_REP_STALE", "The Sandbox bank changed. Reload the current rep.");
+  }
+  let bundle = await ensureTrajectory({ ...input, bank }, db);
+  const scheduledSession = await loadSandboxScheduledTrainingSession({ ...input, allowCompleted: true }, db);
+  if (sandboxTopicKey(bundle.trajectory.active_topic_key) !== sandboxTopicKey(input.topic)) {
+    throw sandboxRepConflict("SANDBOX_REP_STALE", "The selected Sandbox topic changed. Reload the intended lesson.");
+  }
+  // Retain the legacy recovery boundary for already persisted V2 reps.
   // V2 only: reconcile from the persisted event truth, without creating,
   // deleting, or changing any previous observations. The normal finalizer
   // carries the same evidence-native evaluation and booking authority.
-  if (bundle.truth.behavior_model_version === 2) {
-    const recorded = await currentSessionEventCount(bundle);
+  if (!input.resumeOnly && bundle.truth.behavior_model_version === 2) {
+    const recorded = await currentSessionEventCount(bundle, db);
     const plannedCount = flattenedRepPlan(bundle.truth.canonical_phase).length;
     if (recorded === plannedCount) {
       if (bundle.trajectory.completed_rep_count !== recorded) {
-        throw httpError(409,"Sandbox recorded rep count is inconsistent; preserve evidence for repair.");
+        throw httpError(409, "Sandbox recorded rep count is inconsistent; preserve evidence for repair.");
       }
-      const recordedLast = await pool.query(
+      const recordedLast = await db.query(
         "SELECT completed_at FROM public.specialist_sandbox_rep_events WHERE trajectory_id=$1 AND session_number=$2 ORDER BY event_sequence DESC LIMIT 1",
         [bundle.trajectory.id,bundle.trajectory.session_number],
       );
@@ -1937,34 +2003,30 @@ export async function prepareSandboxEnvironment(input: {
         completedAt:String(recordedLast.rows[0].completed_at),
         bank,
         bundle,
-      });
+      }, db);
+      scheduledSession.status = "completed";
       bundle=await ensureTrajectory({
         tutorAssignmentId:input.tutorAssignmentId,
         tutorId:input.tutorId,
         studentId:input.studentId,
         bank,
-      });
+      }, db);
     }
   }
-
-  const readiness = await readinessFor({
-    tutorAssignmentId: input.tutorAssignmentId,
-    tutorId: input.tutorId,
-    bank,
-  });
 
   const completedBoundary = await previousCompletedSessionBoundary(
     bundle,
     bank,
     String(input.topic || "Sandbox practice"),
+    db,
   );
   const requestedCurrentSession =
     Number(input.requestedSessionNumber || 0) ===
     bundle.trajectory.session_number;
   const hasActiveBoundScheduledLesson =
-    Boolean(boundScheduledSession) &&
+    Boolean(scheduledSession) &&
     ["confirmed", "ready", "live"].includes(
-      String(boundScheduledSession?.status || "").trim().toLowerCase(),
+      String(scheduledSession?.status || "").trim().toLowerCase(),
     );
   if (
     completedBoundary &&
@@ -1987,7 +2049,7 @@ export async function prepareSandboxEnvironment(input: {
       readiness,
     };
   }
-  if (String(boundScheduledSession.status || "") === "completed") {
+  if (String(scheduledSession.status || "") === "completed") {
     throw httpError(
       409,
       "This Sandbox lesson is already complete. Return to the Pod and start the next confirmed weekly lesson.",
@@ -2000,7 +2062,9 @@ export async function prepareSandboxEnvironment(input: {
     bank,
     tutorAssignmentId: input.tutorAssignmentId,
     tutorId: input.tutorId,
-  });
+    scheduledSessionId: scheduledSession.id,
+    readiness,
+  }, db);
 
   if (planned.blockedByRoute) {
     return {
@@ -2023,7 +2087,7 @@ export async function prepareSandboxEnvironment(input: {
   const preparationCaptureEnabled = process.env.RI_SANDBOX_PREPARATION_CAPTURE_V1 === "true";
   let preparationRecorded = false;
   if (preparationCaptureEnabled && planned.completedInSession === 0) {
-    const saved = await pool.query(
+    const saved = await db.query(
       `SELECT id FROM public.specialist_sandbox_preparation_events
         WHERE tutor_assignment_id=$1 AND tutor_id=$2 AND trajectory_id=$3
           AND student_id=$4 AND session_number=$5 AND topic_key=$6
@@ -2208,34 +2272,50 @@ export async function recordSandboxPreparation(input: {
   if (actualFingerprint !== input.planFingerprint) {
     throw httpError(409, "The Sandbox preparation plan changed. Review the current prescribed sets in Map again.");
   }
-  const contractHash = createHash("sha256")
-    .update(JSON.stringify(form.rep.constraints)).digest("hex");
-  // Every identity and condition is resolved from the verified server-side
-  // Sandbox environment, never declared by the browser's prep checkbox.
-  const values = [input.tutorAssignmentId,input.tutorId,form.trajectoryId,input.studentId,
-    form.sessionNumber,sandboxTopicKey(input.topic),form.bankVersion,
-    form.prescribedPhase,form.rep.setId,form.eventFormId,contractHash];
-  const saved = await pool.query(
-    `INSERT INTO public.specialist_sandbox_preparation_events
-      (tutor_assignment_id,tutor_id,trajectory_id,student_id,session_number,
-       topic_key,bank_version,phase,set_id,event_form_id,condition_contract_sha256,
-       problem_prepared,conditions_reviewed,evidence_plan_reviewed)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,true,true)
-      ON CONFLICT (trajectory_id,session_number,topic_key,event_form_id,condition_contract_sha256) DO NOTHING RETURNING id`,
-    values,
-  );
-  if (!saved.rows[0]) {
-    const replay = await pool.query(
-      `SELECT id FROM public.specialist_sandbox_preparation_events WHERE
-       tutor_assignment_id=$1 AND tutor_id=$2 AND trajectory_id=$3 AND student_id=$4
-       AND session_number=$5 AND topic_key=$6 AND bank_version=$7
-       AND phase=$8 AND set_id=$9 AND event_form_id=$10 AND condition_contract_sha256=$11
-       AND problem_prepared=true AND conditions_reviewed=true AND evidence_plan_reviewed=true LIMIT 1`,
+  return withSandboxRepTransaction(pool, async (db) => {
+    const bank = await loadActiveEnvironmentBank(form.bankKey, db);
+    if (!bank || bank.bankVersion !== form.bankVersion) {
+      throw sandboxRepConflict("SANDBOX_REP_STALE", "Review the current Sandbox preparation plan in Map again.");
+    }
+    const bundle = await ensureTrajectory({ ...input, bank }, db);
+    const booking = await loadSandboxScheduledTrainingSession(input, db);
+    if (bundle.trajectory.id !== form.trajectoryId ||
+        sandboxTopicKey(bundle.trajectory.active_topic_key) !== sandboxTopicKey(input.topic)) {
+      throw sandboxRepConflict("SANDBOX_REP_STALE", "Review the current Sandbox preparation plan in Map again.");
+    }
+    const plan = await planNextRep({ ...input, bundle, bank, scheduledSessionId: booking.id }, db);
+    if (plan.blockedByRoute || plan.eventFormId !== form.eventFormId) {
+      throw sandboxRepConflict("SANDBOX_REP_STALE", "Review the current Sandbox preparation plan in Map again.");
+    }
+    const contractHash = createHash("sha256")
+      .update(JSON.stringify(plan.position.set.constraints)).digest("hex");
+    // Every identity and condition is resolved from the verified server-side
+    // Sandbox environment, never declared by the browser's prep checkbox.
+    const values = [input.tutorAssignmentId,input.tutorId,form.trajectoryId,input.studentId,
+      form.sessionNumber,sandboxTopicKey(input.topic),form.bankVersion,
+      form.prescribedPhase,form.rep.setId,form.eventFormId,contractHash];
+    const saved = await db.query(
+      `INSERT INTO public.specialist_sandbox_preparation_events
+        (tutor_assignment_id,tutor_id,trajectory_id,student_id,session_number,
+         topic_key,bank_version,phase,set_id,event_form_id,condition_contract_sha256,
+         problem_prepared,conditions_reviewed,evidence_plan_reviewed)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,true,true)
+        ON CONFLICT (trajectory_id,session_number,topic_key,event_form_id,condition_contract_sha256) DO NOTHING RETURNING id`,
       values,
     );
-    if (!replay.rows[0]) throw httpError(409, "The earlier pre-session plan differs; preserve it for TD evidence review.");
-  }
-  return { recorded: true as const, evidenceScope: "sandbox" as const };
+    if (!saved.rows[0]) {
+      const replay = await db.query(
+        `SELECT id FROM public.specialist_sandbox_preparation_events WHERE
+         tutor_assignment_id=$1 AND tutor_id=$2 AND trajectory_id=$3 AND student_id=$4
+         AND session_number=$5 AND topic_key=$6 AND bank_version=$7
+         AND phase=$8 AND set_id=$9 AND event_form_id=$10 AND condition_contract_sha256=$11
+         AND problem_prepared=true AND conditions_reviewed=true AND evidence_plan_reviewed=true LIMIT 1`,
+        values,
+      );
+      if (!replay.rows[0]) throw httpError(409, "The earlier pre-session plan differs; preserve it for TD evidence review.");
+    }
+    return { recorded: true as const, evidenceScope: "sandbox" as const };
+  });
 }
 
 async function insertCapabilityOccurrences(input: {
@@ -2246,9 +2326,9 @@ async function insertCapabilityOccurrences(input: {
   sourceType: "turn" | "session";
   sourceId: string;
   occurrences: SandboxCapabilityOccurrence[];
-}) {
+}, db: SandboxRepDb) {
   for (const occurrence of input.occurrences) {
-    await pool.query(
+    await db.query(
       `INSERT INTO specialist_sandbox_capability_evidence (
          trajectory_id, tutor_assignment_id, tutor_id, student_id, capability_id,
          evidence_class, source_type, source_id, phase, set_id, rep_number,
@@ -2279,8 +2359,9 @@ async function insertCapabilityOccurrences(input: {
 async function loadSessionTurns(
   bundle: SandboxTrajectoryBundle,
   sessionNumber: number,
+  db: SandboxRepDb = pool,
 ): Promise<SandboxCompletedTurn[]> {
-  const result = await pool.query(
+  const result = await db.query(
     `SELECT e.event_sequence, e.session_number, e.phase, e.set_id, e.rep_number,
             e.student_behavior, e.specialist_submission, e.condition_kept,
             truth.outcome_key, truth.outcome_version, truth.canonical_observations,
@@ -2335,8 +2416,8 @@ async function loadSessionTurns(
   });
 }
 
-async function loadCurrentSessionTurns(bundle: SandboxTrajectoryBundle) {
-  return loadSessionTurns(bundle, bundle.trajectory.session_number);
+async function loadCurrentSessionTurns(bundle: SandboxTrajectoryBundle, db: SandboxRepDb) {
+  return loadSessionTurns(bundle, bundle.trajectory.session_number, db);
 }
 
 function sessionHasBreakdownRecovery(turns: SandboxCompletedTurn[]) {
@@ -2360,7 +2441,7 @@ type SandboxRecordedSessionCompletion = {
 /**
  * Recover an accepted complete set of Sandbox rep events without inventing a
  * turn. A final-rep failure must not strand a synthetic student's session.
- * The advisory lock serializes finalizers; the evidence count is a hard gate.
+ * The caller holds the trajectory and booking locks for the whole transaction.
  */
 async function finalizeSandboxRecordedSession(input: {
   tutorAssignmentId: string;
@@ -2372,227 +2453,179 @@ async function finalizeSandboxRecordedSession(input: {
   completedAt: string;
   bank: SandboxEnvironmentBank;
   bundle: SandboxTrajectoryBundle;
-}): Promise<SandboxRecordedSessionCompletion> {
-  const {bundle,bank}=input;
-  const client=await pool.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query(
-      "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-      ["sandbox-complete:"+bundle.trajectory.id+":"+bundle.trajectory.session_number],
-    );
-    const current=await pool.query(
-      "SELECT session_number FROM public.specialist_sandbox_trajectories WHERE id=$1",
-      [bundle.trajectory.id],
-    );
-    if (Number(current.rows[0]?.session_number)!==bundle.trajectory.session_number){
-      throw httpError(409,"Sandbox session already advanced. Reload its history.");
-    }
-    const count=await currentSessionEventCount(bundle);
-    const expected=flattenedRepPlan(input.phase).length;
-    if(count!==expected){
-      throw httpError(409,"Sandbox session cannot be finalized until every actual rep is recorded.");
-    }
-    const existing=await pool.query(
-      "SELECT id FROM public.specialist_sandbox_session_evaluations WHERE trajectory_id=$1 AND session_number=$2 LIMIT 1",
-      [bundle.trajectory.id,bundle.trajectory.session_number],
-    );
-    if(existing.rows.length){
-      throw httpError(409,"Sandbox session evaluation already exists; reconcile its state before retrying.");
-    }
+}, db: SandboxRepDb): Promise<SandboxRecordedSessionCompletion> {
+  const { bundle, bank } = input;
+  const turns = await loadCurrentSessionTurns(bundle, db);
+  if (turns.length !== flattenedRepPlan(input.phase).length) {
+    throw httpError(409, "Sandbox session cannot be finalized until every rep has recorded canonical evidence.");
+  }
+  const existing = await db.query(
+    "SELECT id FROM public.specialist_sandbox_session_evaluations WHERE trajectory_id=$1 AND session_number=$2 LIMIT 1",
+    [bundle.trajectory.id, bundle.trajectory.session_number],
+  );
+  if (existing.rows.length) {
+    throw httpError(409, "Sandbox session evaluation already exists; reconcile its state before retrying.");
+  }
 
-  let sessionAuthority: {
-    specialist: ReturnType<typeof evaluateSandboxCompletedSession>["specialistRoute"];
-    authorityAligned: boolean;
-    stateTrackAligned: boolean;
-  } | null = null;
-  let responseSnapshot: ResponseSnapshotV1 | null = null;
-  let completedScheduledSession: {
-    id: string;
-    status: "completed";
-    completedAt: string;
-    parentId: string;
-    enrollmentId: string | null;
-    programProgress: {
-      sessionQuota: number;
-      sessionsUsed: number;
-      sessionsRemaining: number;
-    } | null;
-  } | null = null;
+  const priorSessionCountResult = await db.query(
+    `SELECT COUNT(*)::int AS count
+       FROM specialist_sandbox_session_evaluations
+      WHERE trajectory_id = $1 AND topic_key = $2`,
+    [bundle.trajectory.id, sandboxTopicKey(bundle.trajectory.active_topic_key)],
+  );
+  const priorCompletedSessions = Number(priorSessionCountResult.rows[0]?.count || 0);
+  const evaluation = evaluateSandboxCompletedSession({
+    phase: input.phase,
+    canonicalPreviousStability: bundle.truth.canonical_stability,
+    specialistPreviousStability: bundle.trajectory.specialist_stability,
+    canonicalPreviousProgressionAuthority: bundle.truth.canonical_progression_authority,
+    specialistPreviousProgressionAuthority: bundle.trajectory.specialist_progression_authority,
+    turns,
+    priorCompletedSessions,
+    priorTracksDiverged: bundle.truth.prior_tracks_diverged,
+  });
 
-    const refreshedBundle = await ensureTrajectory({
-      tutorAssignmentId: input.tutorAssignmentId,
-      tutorId: input.tutorId,
-      studentId: input.studentId,
-      bank,
-    });
-    const turns = await loadCurrentSessionTurns(refreshedBundle);
-    const priorSessionCountResult = await pool.query(
-      `SELECT COUNT(*)::int AS count
-         FROM specialist_sandbox_session_evaluations
-        WHERE trajectory_id = $1 AND topic_key = $2`,
-      [bundle.trajectory.id, sandboxTopicKey(bundle.trajectory.active_topic_key)],
-    );
-    const priorCompletedSessions = Number(priorSessionCountResult.rows[0]?.count || 0);
-    const evaluation = evaluateSandboxCompletedSession({
-      phase: input.phase,
-      canonicalPreviousStability: bundle.truth.canonical_stability,
-      specialistPreviousStability: bundle.trajectory.specialist_stability,
-      canonicalPreviousProgressionAuthority: bundle.truth.canonical_progression_authority,
-      specialistPreviousProgressionAuthority: bundle.trajectory.specialist_progression_authority,
-      turns,
-      priorCompletedSessions,
-      priorTracksDiverged: bundle.truth.prior_tracks_diverged,
-    });
+  // Repeatability eligibility is a real longitudinal state change even
+  // when the student's capability stability remains High.
+  const stateChangeObserved =
+    evaluation.canonicalNext.phase !== bundle.truth.canonical_phase ||
+    evaluation.canonicalNext.stability !== bundle.truth.canonical_stability ||
+    evaluation.canonicalNext.progressionAuthority !== bundle.truth.canonical_progression_authority;
+  const breakdownRecoveryObserved = sessionHasBreakdownRecovery(turns);
 
-    // Repeatability eligibility is a real longitudinal state change even
-    // when the student's capability stability remains High.
-    const stateChangeObserved =
-      evaluation.canonicalNext.phase !== bundle.truth.canonical_phase ||
-      evaluation.canonicalNext.stability !== bundle.truth.canonical_stability ||
-      evaluation.canonicalNext.progressionAuthority !== bundle.truth.canonical_progression_authority;
-    const breakdownRecoveryObserved = sessionHasBreakdownRecovery(turns);
+  const sessionInsert = await db.query(
+    `INSERT INTO specialist_sandbox_session_evaluations (
+       trajectory_id, tutor_assignment_id, tutor_id, student_id, session_number,
+       phase, specialist_authority, authority_aligned, state_track_aligned,
+       state_change_observed, student_breakdown_recovery_observed,
+       student_state_authoritative, evidence_scope, topic_key
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,false,'sandbox',$12)
+     RETURNING id`,
+    [
+      bundle.trajectory.id,
+      input.tutorAssignmentId,
+      input.tutorId,
+      bundle.trajectory.student_id,
+      bundle.trajectory.session_number,
+      input.phase,
+      JSON.stringify({ ...evaluation.specialistRoute, snapshotBefore: {
+        topicKey: sandboxTopicKey(bundle.trajectory.active_topic_key),
+        phase: bundle.trajectory.specialist_phase,
+        stability: bundle.trajectory.specialist_stability,
+      } }),
+      evaluation.systemOutcomeMatched,
+      evaluation.systemOutcomeMatched,
+      stateChangeObserved,
+      breakdownRecoveryObserved,
+      sandboxTopicKey(bundle.trajectory.active_topic_key),
+    ],
+  );
+  const sessionId = String(sessionInsert.rows[0]?.id || "");
+  const responseSnapshot = buildSandboxResponseSnapshot({
+    sourceDrillId: sessionId,
+    topic: String(input.topic || "Sandbox practice"),
+    phase: input.phase,
+    bankVersion: bank.bankVersion,
+    turns,
+    phaseBefore: bundle.trajectory.specialist_phase,
+    stabilityBefore: bundle.trajectory.specialist_stability,
+    authority: evaluation.specialistRoute,
+  });
+  const completedScheduledSession = await completeSandboxScheduledTrainingSession({
+    scheduledSessionId: input.scheduledSessionId,
+    tutorId: input.tutorId,
+    studentId: input.studentId,
+    trajectoryId: bundle.trajectory.id,
+    sandboxSessionNumber: bundle.trajectory.session_number,
+  }, db);
 
-    const sessionInsert = await pool.query(
-      `INSERT INTO specialist_sandbox_session_evaluations (
-         trajectory_id, tutor_assignment_id, tutor_id, student_id, session_number,
-         phase, specialist_authority, authority_aligned, state_track_aligned,
-         state_change_observed, student_breakdown_recovery_observed,
-         student_state_authoritative, evidence_scope, topic_key
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,false,'sandbox',$12)
-       RETURNING id`,
+  await db.query(
+    `INSERT INTO private.specialist_sandbox_session_truth (
+       session_evaluation_id, canonical_authority
+     ) VALUES ($1,$2::jsonb)`,
+    [sessionId, JSON.stringify(evaluation.canonicalRoute)],
+  );
+
+  await insertCapabilityOccurrences({
+    tutorAssignmentId: input.tutorAssignmentId,
+    tutorId: input.tutorId,
+    studentId: bundle.trajectory.student_id,
+    trajectoryId: bundle.trajectory.id,
+    sourceType: "session",
+    sourceId: sessionId,
+    occurrences: evaluation.capabilityEvidence,
+  }, db);
+
+  await Promise.all([
+    db.query(
+      `UPDATE specialist_sandbox_trajectories
+          SET specialist_phase = $2,
+              specialist_stability = $3,
+              specialist_progression_authority = $7,
+              specialist_route = $4,
+              specialist_targeted_rediagnosis_phase = $5,
+              divergence_active = $6,
+              session_number = session_number + 1,
+              updated_at = now()
+        WHERE id = $1`,
       [
         bundle.trajectory.id,
-        input.tutorAssignmentId,
-        input.tutorId,
-        bundle.trajectory.student_id,
-        bundle.trajectory.session_number,
-        input.phase,
-        JSON.stringify({ ...evaluation.specialistRoute, snapshotBefore: {
-          topicKey: sandboxTopicKey(bundle.trajectory.active_topic_key),
-          phase: bundle.trajectory.specialist_phase,
-          stability: bundle.trajectory.specialist_stability,
-        } }),
-        evaluation.systemOutcomeMatched,
-        evaluation.systemOutcomeMatched,
-        stateChangeObserved,
-        breakdownRecoveryObserved,
-        sandboxTopicKey(bundle.trajectory.active_topic_key),
+        evaluation.specialistRoute.nextPhase,
+        evaluation.specialistRoute.nextCapabilityStability,
+        evaluation.specialistRoute.route,
+        evaluation.specialistRoute.targetPhase,
+        !evaluation.systemOutcomeMatched,
+        evaluation.specialistRoute.nextProgressionAuthority,
       ],
-    );
-    const sessionId = String(sessionInsert.rows[0]?.id || "");
-    responseSnapshot = buildSandboxResponseSnapshot({
-      sourceDrillId: sessionId,
-      topic: String(input.topic || "Sandbox practice"),
-      phase: input.phase,
-      bankVersion: bank.bankVersion,
-      turns,
-      phaseBefore: bundle.trajectory.specialist_phase,
-      stabilityBefore: bundle.trajectory.specialist_stability,
-      authority: evaluation.specialistRoute,
-    });
-    completedScheduledSession = await completeSandboxScheduledTrainingSession({
-      scheduledSessionId: input.scheduledSessionId,
-      tutorId: input.tutorId,
-      studentId: input.studentId,
-      trajectoryId: bundle.trajectory.id,
-      sandboxSessionNumber: bundle.trajectory.session_number,
-    });
+    ),
+    db.query(
+      `UPDATE private.specialist_sandbox_trajectory_truth
+          SET canonical_phase = $2,
+              canonical_stability = $3,
+              canonical_progression_authority = $7,
+              canonical_route = $4,
+              canonical_targeted_rediagnosis_phase = $5,
+              prior_tracks_diverged = $6,
+              updated_at = now()
+        WHERE trajectory_id = $1`,
+      [
+        bundle.trajectory.id,
+        evaluation.canonicalRoute.nextPhase,
+        evaluation.canonicalRoute.nextCapabilityStability,
+        evaluation.canonicalRoute.route,
+        evaluation.canonicalRoute.targetPhase,
+        !evaluation.systemOutcomeMatched,
+        evaluation.canonicalRoute.nextProgressionAuthority,
+      ],
+    ),
+  ]);
 
-    await pool.query(
-      `INSERT INTO private.specialist_sandbox_session_truth (
-         session_evaluation_id, canonical_authority
-       ) VALUES ($1,$2::jsonb)`,
-      [sessionId, JSON.stringify(evaluation.canonicalRoute)],
-    );
+  await persistSandboxStudentTopicState({
+    studentId: bundle.trajectory.student_id,
+    topic: String(input.topic || "Sandbox practice"),
+    phase: evaluation.specialistRoute.nextPhase,
+    stability: evaluation.specialistRoute.nextCapabilityStability,
+    progressionAuthority: evaluation.specialistRoute.nextProgressionAuthority,
+    sessionEvaluationId: sessionId,
+    observedAt: String(input.completedAt || new Date().toISOString()),
+    reason: evaluation.specialistRoute.reason,
+    route: evaluation.specialistRoute.route,
+    targetedRediagnosisPhase: evaluation.specialistRoute.targetPhase,
+  }, db);
 
-    await insertCapabilityOccurrences({
-      tutorAssignmentId: input.tutorAssignmentId,
-      tutorId: input.tutorId,
-      studentId: bundle.trajectory.student_id,
-      trajectoryId: bundle.trajectory.id,
-      sourceType: "session",
-      sourceId: sessionId,
-      occurrences: evaluation.capabilityEvidence,
-    });
+  const sessionAuthority = {
+    specialist: evaluation.specialistRoute,
+    authorityAligned: evaluation.systemOutcomeMatched,
+    stateTrackAligned: evaluation.systemOutcomeMatched,
+  };
 
-    await Promise.all([
-      pool.query(
-        `UPDATE specialist_sandbox_trajectories
-            SET specialist_phase = $2,
-                specialist_stability = $3,
-                specialist_progression_authority = $7,
-                specialist_route = $4,
-                specialist_targeted_rediagnosis_phase = $5,
-                divergence_active = $6,
-                session_number = session_number + 1,
-                updated_at = now()
-          WHERE id = $1`,
-        [
-          bundle.trajectory.id,
-          evaluation.specialistRoute.nextPhase,
-          evaluation.specialistRoute.nextCapabilityStability,
-          evaluation.specialistRoute.route,
-          evaluation.specialistRoute.targetPhase,
-          !evaluation.systemOutcomeMatched,
-          evaluation.specialistRoute.nextProgressionAuthority,
-        ],
-      ),
-      pool.query(
-        `UPDATE private.specialist_sandbox_trajectory_truth
-            SET canonical_phase = $2,
-                canonical_stability = $3,
-                canonical_progression_authority = $7,
-                canonical_route = $4,
-                canonical_targeted_rediagnosis_phase = $5,
-                prior_tracks_diverged = $6,
-                updated_at = now()
-          WHERE trajectory_id = $1`,
-        [
-          bundle.trajectory.id,
-          evaluation.canonicalRoute.nextPhase,
-          evaluation.canonicalRoute.nextCapabilityStability,
-          evaluation.canonicalRoute.route,
-          evaluation.canonicalRoute.targetPhase,
-          !evaluation.systemOutcomeMatched,
-          evaluation.canonicalRoute.nextProgressionAuthority,
-        ],
-      ),
-    ]);
-
-    await persistSandboxStudentTopicState({
-      studentId: bundle.trajectory.student_id,
-      topic: String(input.topic || "Sandbox practice"),
-      phase: evaluation.specialistRoute.nextPhase,
-      stability: evaluation.specialistRoute.nextCapabilityStability,
-      progressionAuthority: evaluation.specialistRoute.nextProgressionAuthority,
-      sessionEvaluationId: sessionId,
-      observedAt: String(input.completedAt || new Date().toISOString()),
-      reason: evaluation.specialistRoute.reason,
-      route: evaluation.specialistRoute.route,
-      targetedRediagnosisPhase: evaluation.specialistRoute.targetPhase,
-    });
-
-    sessionAuthority = {
-      specialist: evaluation.specialistRoute,
-      authorityAligned: evaluation.systemOutcomeMatched,
-      stateTrackAligned: evaluation.systemOutcomeMatched,
-    };
-
-    await client.query("COMMIT");
-    if(!sessionAuthority||!responseSnapshot||!completedScheduledSession){
-      throw new Error("Sandbox completed session failed to resolve all required records.");
-    }
-    return {sessionAuthority,responseSnapshot,completedScheduledSession};
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
+  if (!completedScheduledSession) {
+    throw new Error("Sandbox completed session failed to resolve its booking.");
   }
+  return { sessionAuthority, responseSnapshot, completedScheduledSession };
 }
 
-export async function submitSandboxEnvironmentRep(input: {
+type SandboxRepInput = {
   tutorAssignmentId: string;
   tutorId: string;
   studentId: string;
@@ -2603,49 +2636,33 @@ export async function submitSandboxEnvironmentRep(input: {
   scheduledSessionId?: string | null;
   topic?: string | null;
   submission: SandboxRepSubmission;
-}) {
-  await assertSandboxAccess(input);
-  const bank = await loadActiveEnvironmentBank();
-  if (!bank || bank.bankVersion !== input.bankVersion) {
-    throw httpError(409, "Sandbox environment bank changed. Reload the current rep.");
-  }
-  const bundle = await ensureTrajectory({
-    tutorAssignmentId: input.tutorAssignmentId,
-    tutorId: input.tutorId,
-    studentId: input.studentId,
-    bank,
-  });
-  await loadSandboxScheduledTrainingSession({
-    scheduledSessionId: input.scheduledSessionId,
-    tutorId: input.tutorId,
-    studentId: input.studentId,
-  });
-  if (bundle.trajectory.id !== input.trajectoryId) {
-    throw httpError(409, "Sandbox trajectory changed. Reload the current rep.");
-  }
-  if (!sandboxTopicKey(input.topic) ||
-      sandboxTopicKey(input.topic) !== sandboxTopicKey(bundle.trajectory.active_topic_key)) {
-    throw httpError(409, "Selected topic changed after the Sandbox rep was prepared. Return to the Pod and reload the intended topic.");
-  }
+};
 
+async function recordSandboxEnvironmentRep(
+  input: SandboxRepInput,
+  bank: SandboxEnvironmentBank,
+  bundle: SandboxTrajectoryBundle,
+  db: SandboxRepDb,
+) {
   const planned = await planNextRep({
     bundle,
     bank,
     tutorAssignmentId: input.tutorAssignmentId,
     tutorId: input.tutorId,
-  });
+    scheduledSessionId: String(input.scheduledSessionId).trim(),
+  }, db);
   if (planned.blockedByRoute) {
-    throw httpError(409, "Sandbox Training is paused because targeted re-diagnosis is required.");
+    throw sandboxRepConflict("SANDBOX_REP_STALE", "Sandbox Training is paused because targeted re-diagnosis is required.");
   }
   if (
     input.eventSequence !== planned.eventSequence ||
     input.eventFormId !== planned.eventFormId
   ) {
-    throw httpError(409, "Sandbox rep is stale or does not match the active trajectory.");
+    throw sandboxRepConflict("SANDBOX_REP_STALE", "The Sandbox rep changed. Review the current rep before recording evidence.");
   }
   if (process.env.RI_SANDBOX_PREPARATION_CAPTURE_V1 === "true" &&
       planned.completedInSession === 0) {
-    const prepared = await pool.query(
+    const prepared = await db.query(
       `SELECT id FROM public.specialist_sandbox_preparation_events WHERE
        tutor_assignment_id=$1 AND tutor_id=$2 AND trajectory_id=$3 AND student_id=$4
        AND session_number=$5 AND topic_key=$6 AND bank_version=$7
@@ -2706,30 +2723,9 @@ export async function submitSandboxEnvironmentRep(input: {
     specialistPrerequisiteSentinel: input.submission.prerequisiteSentinel,
     specialistInheritedRescueSignal: input.submission.inheritedRescueSignal,
   };
-  // Evaluate the full session while the proposed final rep is still in
-  // memory. If the V4 form/evaluator contracts disagree, reject BEFORE
-  // appending a rep event or advancing hidden continuity.
-  if (planned.completedInSession + 1 === planned.totalRepsInSession) {
-    const priorTurns=await loadCurrentSessionTurns(bundle);
-    const priorCount=await pool.query(
-      "SELECT COUNT(*)::int AS count FROM public.specialist_sandbox_session_evaluations WHERE trajectory_id=$1 AND topic_key=$2",
-      [bundle.trajectory.id,sandboxTopicKey(bundle.trajectory.active_topic_key)],
-    );
-    evaluateSandboxCompletedSession({
-      phase:planned.phase,
-      canonicalPreviousStability:bundle.truth.canonical_stability,
-      specialistPreviousStability:bundle.trajectory.specialist_stability,
-      canonicalPreviousProgressionAuthority:bundle.truth.canonical_progression_authority,
-      specialistPreviousProgressionAuthority:bundle.trajectory.specialist_progression_authority,
-      turns:[...priorTurns,turn],
-      priorCompletedSessions:Number(priorCount.rows[0]?.count||0),
-      priorTracksDiverged:bundle.truth.prior_tracks_diverged,
-    });
-  }
-
   const comparison = compareSandboxTurn(turn);
 
-  const inserted = await pool.query(
+  const inserted = await db.query(
     `INSERT INTO specialist_sandbox_rep_events (
        trajectory_id, tutor_assignment_id, tutor_id, student_id, event_sequence,
        session_number, phase, set_id, rep_number, outcome_ref, student_behavior,
@@ -2769,14 +2765,15 @@ export async function submitSandboxEnvironmentRep(input: {
       sandboxTopicKey(bundle.trajectory.active_topic_key),
     ],
   );
-  const eventId = String(inserted.rows[0]?.id || "");
+  const eventId = String(inserted.rows[0].id);
+  const completedAt = new Date(inserted.rows[0].completed_at).toISOString();
 
-  await pool.query(
+  await db.query(
     `INSERT INTO private.specialist_sandbox_rep_event_truth (
        event_id, bank_key, bank_version, outcome_ref, outcome_key, outcome_version,
        canonical_observations, canonical_prerequisite_sentinel,
-       canonical_inherited_rescue_signal, trajectory_class, actual_intervention_event
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11)`,
+       canonical_inherited_rescue_signal, trajectory_class, actual_intervention_event, prescription_form_id
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12)`,
     [
       eventId,
       bank.bankKey,
@@ -2789,6 +2786,7 @@ export async function submitSandboxEnvironmentRep(input: {
       planned.selected.canonicalInheritedRescueSignal || null,
       planned.selected.trajectoryClass,
       input.submission.interventionEvent,
+      input.eventFormId,
     ],
   );
 
@@ -2800,7 +2798,7 @@ export async function submitSandboxEnvironmentRep(input: {
     sourceType: "turn",
     sourceId: eventId,
     occurrences: comparison.capabilityEvidence,
-  });
+  }, db);
 
   const continuity = nextSandboxContinuityState({
     currentTags: bundle.truth.continuity_tags,
@@ -2819,14 +2817,14 @@ export async function submitSandboxEnvironmentRep(input: {
   ].slice(-3);
 
   await Promise.all([
-    pool.query(
+    db.query(
       `UPDATE specialist_sandbox_trajectories
           SET completed_rep_count = completed_rep_count + 1,
               updated_at = now()
         WHERE id = $1`,
       [bundle.trajectory.id],
     ),
-    pool.query(
+    db.query(
       `UPDATE private.specialist_sandbox_trajectory_truth
           SET previous_trajectory_class = $2,
               continuity_tags = $3::jsonb,
@@ -2851,30 +2849,19 @@ export async function submitSandboxEnvironmentRep(input: {
         scheduledSessionId: input.scheduledSessionId,
         topic: input.topic,
         phase: planned.phase,
-        completedAt: String(inserted.rows[0]?.completed_at || new Date().toISOString()),
+        completedAt,
         bank,
         bundle,
-      })
+      }, db)
     : null;
   const sessionAuthority = finalization?.sessionAuthority || null;
   const responseSnapshot = finalization?.responseSnapshot || null;
   const completedScheduledSession = finalization?.completedScheduledSession || null;
 
-  const nextEnvironment = await prepareSandboxEnvironment({
-    tutorAssignmentId: input.tutorAssignmentId,
-    tutorId: input.tutorId,
-    studentId: input.studentId,
-    bankKey: bank.bankKey,
-    requestedSessionNumber: null,
-    scheduledSessionId: input.scheduledSessionId || null,
-    topic: input.topic || null,
-  });
-  const readiness = nextEnvironment.readiness;
-
   return {
     studentId: bundle.trajectory.student_id,
     eventId,
-    completedAt: inserted.rows[0]?.completed_at,
+    completedAt,
     eventSequence: planned.eventSequence,
     sessionNumber: bundle.trajectory.session_number,
     phase: planned.phase,
@@ -2889,11 +2876,81 @@ export async function submitSandboxEnvironmentRep(input: {
     sessionAuthority,
     responseSnapshot,
     completedScheduledSession,
-    nextEnvironment,
     studentStateAuthoritative: false as const,
     evidenceScope: "sandbox" as const,
-    readiness,
   };
+}
+
+type SandboxRepReceipt = Awaited<ReturnType<typeof recordSandboxEnvironmentRep>>;
+
+export async function submitSandboxEnvironmentRep(input: SandboxRepInput) {
+  await assertSandboxAccess(input);
+  const scheduledSessionId = String(input.scheduledSessionId || "").trim();
+  const topicKey = sandboxTopicKey(input.topic);
+  const submissionFingerprint = sandboxRepFingerprint(input.submission);
+
+  const { receipt, replayed, canLoadRunner } = await withSandboxRepTransaction(pool, async (db) => {
+    const bank = await loadActiveEnvironmentBank(DEFAULT_SANDBOX_ENVIRONMENT_BANK_KEY, db);
+    if (!bank || bank.bankVersion !== input.bankVersion) {
+      throw sandboxRepConflict("SANDBOX_REP_STALE", "The Sandbox bank changed. Reload the current rep.");
+    }
+    const bundle = await ensureTrajectory({ ...input, bank }, db);
+    if (bundle.trajectory.id !== input.trajectoryId || !topicKey) {
+      throw sandboxRepConflict("SANDBOX_REP_STALE", "The Sandbox trajectory changed. Reload the current rep.");
+    }
+    const booking = await loadSandboxScheduledTrainingSession({ ...input, allowCompleted: true }, db);
+
+    const previous = await db.query<{ submission_fingerprint: string; receipt: SandboxRepReceipt }>(
+      `SELECT submission_fingerprint, receipt
+         FROM private.specialist_sandbox_rep_prescriptions
+        WHERE form_id = $1 AND trajectory_id = $2 AND scheduled_session_id = $3
+          AND topic_key = $4 AND event_sequence = $5 AND receipt IS NOT NULL`,
+      [input.eventFormId, input.trajectoryId, scheduledSessionId, topicKey, input.eventSequence],
+    );
+    const consumed = previous.rows[0];
+    if (consumed) {
+      if (consumed.submission_fingerprint !== submissionFingerprint) {
+        throw sandboxRepConflict("SANDBOX_REP_ALREADY_RECORDED", "This rep was already recorded. Its saved evidence cannot be changed here.");
+      }
+      return {
+        receipt: consumed.receipt,
+        replayed: true,
+        canLoadRunner: topicKey === sandboxTopicKey(bundle.trajectory.active_topic_key) &&
+          input.eventSequence === bundle.trajectory.completed_rep_count,
+      };
+    }
+
+    if (booking.status === "completed" ||
+        topicKey !== sandboxTopicKey(bundle.trajectory.active_topic_key) ||
+        input.eventSequence !== bundle.trajectory.completed_rep_count + 1) {
+      throw sandboxRepConflict("SANDBOX_REP_STALE", "The Sandbox rep changed. Review the current rep before recording evidence.");
+    }
+
+    const receipt = await recordSandboxEnvironmentRep(input, bank, bundle, db);
+    const saved = await db.query(
+      `UPDATE private.specialist_sandbox_rep_prescriptions
+          SET submission_fingerprint = $2, receipt = $3::jsonb
+        WHERE form_id = $1 AND receipt IS NULL`,
+      [input.eventFormId, submissionFingerprint, JSON.stringify(receipt)],
+    );
+    if (saved.rowCount !== 1) throw new Error("Sandbox rep receipt could not be stored.");
+    return { receipt, replayed: false, canLoadRunner: true };
+  });
+
+  // Loading the next form can fail independently of an already committed rep.
+  let nextEnvironment: Awaited<ReturnType<typeof prepareSandboxEnvironment>> | null = null;
+  if (canLoadRunner) {
+    try {
+      nextEnvironment = await prepareSandboxEnvironment({
+        ...input, scheduledSessionId, requestedSessionNumber: null, resumeOnly: true,
+      });
+    } catch (error) {
+      console.warn("[sandbox-rep] next form unavailable after commit", {
+        eventId: receipt.eventId, status: Number((error as { status?: number })?.status || 500),
+      });
+    }
+  }
+  return { ...receipt, replayed, nextEnvironment, readiness: nextEnvironment?.readiness ?? null };
 }
 
 export async function initializeSandboxNativeEvidenceTrajectory(input: {

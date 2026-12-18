@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Express, Request, Response } from "express";
 import { z } from "zod";
 import { parseSandboxPreparationQuery } from "../sandboxPreparationQuery";
@@ -275,7 +276,9 @@ export function registerSandboxEnvironmentRoutes(app: Express) {
         requestedSessionNumber,
         scheduledSessionId,
         topic,
+        resumeOnly: req.query.resumeOnly === "1",
       });
+      res.setHeader("Cache-Control", "no-store");
       if (environment.status === "targeted_rediagnosis_required") {
         const rediagnosis = await prepareSandboxRediagnosis({
           scheduledSessionId,
@@ -390,8 +393,17 @@ export function registerSandboxEnvironmentRoutes(app: Express) {
         topic: payload.topic || null,
         submission: payload.submission as import("../sandboxEnvironment").SandboxRepSubmission,
       });
-      return res.status(201).json(result);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(result.replayed ? 200 : 201).json(result);
     } catch (error) {
+      const conflict = error as { status?: number; code?: string; message?: string };
+      if (conflict?.status === 409) {
+        const requestId = randomUUID();
+        const code = conflict.code ?? "SANDBOX_REP_CONTEXT_CONFLICT";
+        console.info("[sandbox-rep] submission conflict", { requestId, code });
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(409).json({ message: conflict.message, code, requestId });
+      }
       return sendError(res, error, "Failed to save Sandbox rep evidence.");
     }
   });

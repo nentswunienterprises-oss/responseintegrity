@@ -48,9 +48,9 @@ CREATE TABLE payment_transactions (
 CREATE TABLE students (id varchar(64) PRIMARY KEY DEFAULT gen_random_uuid()::text, parent_id text, tutor_id text, full_name text,
  grade text, school_name text, gender text, personal_profile jsonb DEFAULT '{}', concept_mastery jsonb DEFAULT '{}',
  created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
-CREATE TABLE tutor_assignments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tutor_id text, pod_id text, operational_mode text,
+CREATE TABLE tutor_assignments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tutor_id text, pod_id text, student_count integer NOT NULL DEFAULT 1, operational_mode text,
  certification_status text, created_at timestamptz DEFAULT now());
-CREATE TABLE tutor_battle_test_statuses (tutor_id text PRIMARY KEY, mode text);
+CREATE TABLE tutor_battle_test_statuses (tutor_id text PRIMARY KEY, tutor_assignment_id text, mode text);
 CREATE TABLE tutor_trial_cases (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tutor_id text);
 CREATE TABLE tutor_trial_placements (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 CREATE TABLE tutor_applications (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id text, production_link_code text, status text);
@@ -73,7 +73,7 @@ INSERT INTO affiliate_codes(code,pipeline_type,status,owner_type,owner_name,owne
  ('DEMAND01','demand','active','campaign','Community campaign','resolved','September'),
  ('DEMAND02','demand','active','campaign','Later campaign','resolved','October'),
  ('CAPACITY01','capacity','active','campaign','Specialist recruitment','resolved','Capacity');
-INSERT INTO tutor_battle_test_statuses VALUES ('specialist','certified_live');
+INSERT INTO tutor_battle_test_statuses(tutor_id,mode) VALUES ('specialist','certified_live');
 INSERT INTO tutor_assignments(tutor_id,operational_mode,certification_status) VALUES ('specialist','certified_live','passed');
 CREATE TABLE pods (id text PRIMARY KEY, pod_name text, pod_type text, vehicle text, phase text, td_id text, status text, start_date timestamptz, end_date timestamptz, deleted_at timestamptz, created_at timestamptz DEFAULT now());
 INSERT INTO pods(id,pod_name,vehicle,status) VALUES ('pod','Test Pod','four_seater','active');
