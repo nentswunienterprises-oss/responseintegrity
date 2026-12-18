@@ -92,10 +92,13 @@ BEGIN
     OR NEW.reviewer_id IS DISTINCT FROM stored_evidence.td_id
     OR stored_evidence.no_real_student_data_confirmed IS DISTINCT FROM true
     OR NEW.rubric_version IS DISTINCT FROM stored_evidence.rubric_version
-    OR jsonb_typeof(NEW.benchmark_case_reviews) IS DISTINCT FROM 'array'
-    OR jsonb_array_length(NEW.benchmark_case_reviews) <> 0
     OR jsonb_typeof(NEW.recording_verification) IS DISTINCT FROM 'object'
   THEN RAISE EXCEPTION 'Service Readiness review must be a case-free review by the assigned TD with matching rubric lineage'; END IF;
+
+  IF jsonb_typeof(NEW.benchmark_case_reviews) IS DISTINCT FROM 'array'
+  THEN RAISE EXCEPTION 'Service Readiness review must not contain benchmark case reviews'; END IF;
+  IF jsonb_array_length(NEW.benchmark_case_reviews) <> 0
+  THEN RAISE EXCEPTION 'Service Readiness review must not contain benchmark case reviews'; END IF;
 
   IF coalesce(NEW.recording_verification->>'flaggedCutOrManipulation','false') <> 'false'
      AND NEW.outcome IS DISTINCT FROM 'integrity_review'
