@@ -15,7 +15,7 @@ test("production DB authority locks the verified The Hub baseline", () => {
   assert.equal(result.authority.productionProjectRef, "yzcnavucvwgmulcxgxvw");
   assert.equal(result.authority.baseline.commit, "a8c1aab29b230ce523c0353cfcc4eb4b1ae07627");
   assert.equal(result.baselineCount, 15);
-  assert.equal(result.managedCount, 30);
+  assert.equal(result.managedCount, 32);
   assert.deepEqual(result.authority.previewOnlyMigrations?.map((migration) => migration.path), [
     "migrations/20261011_practicals_shared_video_benchmarks_v1.sql",
     "migrations/20261110_practicals_shared_video_benchmarks_v1_preview_compat.sql",
@@ -23,7 +23,6 @@ test("production DB authority locks the verified The Hub baseline", () => {
     "migrations/20261209_practicals_service_readiness_v1.sql",
   ]);
   assert.equal(result.authority.managedMigrations.some((migration) => migration.path === "migrations/20261011_practicals_shared_video_benchmarks_v1.sql"), false);
-  assert.equal(result.authority.managedMigrations.some((migration) => migration.path === "migrations/20261209_practicals_service_readiness_v1.sql"), false);
   assert.deepEqual(
     result.authority.managedMigrations.map((migration) => migration.path),
     [
@@ -57,6 +56,8 @@ test("production DB authority locks the verified The Hub baseline", () => {
         "migrations/20261116110000_enforce_part3_understanding_rubric.sql",
         "migrations/20261202_resolve_scheduled_session_action_notifications.sql",
         "migrations/2026-12-08_emergency_td_onboarding_files.sql",
+        "migrations/20261209083000_sandbox_rep_prescriptions.sql",
+        "migrations/20261218_practicals_service_readiness_production_v1.sql",
     ],
   );
 });
@@ -96,6 +97,8 @@ test("production promotion workflow is manual-only", () => {
   assert.match(workflow, /NODE_EXTRA_CA_CERTS/);
   assert.doesNotMatch(workflow, /NODE_TLS_REJECT_UNAUTHORIZED/);
   assert.match(workflow, /RI_PRODUCTION_MIGRATION_CONFIRMATION/);
+  assert.match(workflow, /- sandbox_rep_prescriptions/);
+  assert.match(workflow, /- practicals_service_readiness/);
   assert.match(workflow, /RI_PRODUCTION_MIGRATION_BATCH/);
   assert.match(workflow, /sandbox_diagnosis_v2_activate/);
   assert.match(workflow, /parent_qualification_part3_understanding/);
@@ -136,6 +139,26 @@ test("production apply batches are explicit and exclude unrelated pending migrat
   ]);
   assert.throws(() => selectManagedMigrations(authority, "all"), /Unknown or empty/);
   assert.throws(() => selectManagedMigrations(authority, ""), /must not be empty/);
+});
+
+test("Sandbox rep recovery has a scoped additive migration batch", () => {
+  const migrations = selectManagedMigrations(loadProductionMigrationAuthority(), "sandbox_rep_prescriptions");
+  assert.deepEqual(migrations.map(({ path, risk }) => ({ path, risk })), [
+    { path: "migrations/20261209083000_sandbox_rep_prescriptions.sql", risk: "additive" },
+  ]);
+});
+
+test("Service Readiness Production promotion is scoped and retires expired recording links", () => {
+  const migrations = selectManagedMigrations(loadProductionMigrationAuthority(), "practicals_service_readiness");
+  assert.deepEqual(migrations.map(({ path, risk }) => ({ path, risk })), [
+    { path: "migrations/20261218_practicals_service_readiness_production_v1.sql", risk: "destructive" },
+  ]);
+  const sql = fs.readFileSync(path.resolve(process.cwd(), "migrations/20261218_practicals_service_readiness_production_v1.sql"), "utf8");
+  assert.match(sql, /recording_retention_days/i);
+  assert.match(sql, /recording_link_expires_at/i);
+  assert.match(sql, /ri-practical-recording-link-retention-90d/);
+  assert.match(sql, /artifact_url\\s*=\\s*NULL/i);
+  assert.doesNotMatch(sql, /CREATE\\s+TABLE\\s+(?:public|private)\\.specialist_practical_(?:benchmark|case)/i);
 });
 
 test("V4 production activation is separately guarded and preserves the V1 bank", () => {
