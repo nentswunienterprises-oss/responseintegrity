@@ -222,6 +222,16 @@
       "path": "migrations/2026-12-08_emergency_td_onboarding_files.sql",
       "description": "Add a private, encrypted Emergency Mode store for Territory Director identity-document uploads; applied and read-back verified in The Hub for the TD Emergency Mode release.",
       "risk": "additive"
+    },
+    {
+      "path": "migrations/20261209083000_sandbox_rep_prescriptions.sql",
+      "description": "Create private, server-owned Sandbox rep prescriptions and submission receipts. Existing evidence and sessions are preserved.",
+      "risk": "additive"
+    },
+    {
+      "path": "migrations/20261218_practicals_service_readiness_production_v1.sql",
+      "description": "Add only the Service Readiness fields and TD review guards to The Hub's existing Practical tables; enforce private 90-day recording-link retirement through a restricted daily pg_cron job. Does not install a Practical case bank.",
+      "risk": "destructive"
     }
   ],
   "previewOnlyMigrations": [
@@ -239,7 +249,7 @@
     },
     {
       "path": "migrations/20261209_practicals_service_readiness_v1.sql",
-      "description": "Replace forward Practicals submissions with one versioned Service Readiness walkthrough while preserving legacy evidence and TD reviews. Preview-only pending protected migration planning, application, schema readback and acceptance; excluded from The Hub Production plan and apply."
+      "description": "Preview-specific Service Readiness transition and review guards. Kept isolated; Production uses the separately reviewed production-compatible migration and does not receive the hidden case-bank schema."
     }
   ],
   "migrationBatches": {
@@ -258,6 +268,12 @@
     ],
     "emergency_td_onboarding_files": [
       "migrations/2026-12-08_emergency_td_onboarding_files.sql"
+    ],
+    "sandbox_rep_prescriptions": [
+      "migrations/20261209083000_sandbox_rep_prescriptions.sql"
+    ],
+    "practicals_service_readiness": [
+      "migrations/20261218_practicals_service_readiness_production_v1.sql"
     ]
   }
 }
