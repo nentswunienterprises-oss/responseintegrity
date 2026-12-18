@@ -2,11 +2,12 @@ import { pool } from "./db";
 import { getSandboxCapabilityReadiness } from "./sandboxEnvironment";
 import { derivePracticalCompletionGate } from "@shared/practicalCompletionGate";
 import { loadPracticalEntryStatus } from "./practicalEntryStatus";
-import { assertCompletedExecuteChallenge, getExecuteChallengeForTd } from "./practicalExecuteChallenge";
-import { eligibleAttempt, requireCompletedBenchmark, getBenchmarkRunForTd } from "./practicalBenchmarkRuns";
-import { validatePracticalRecordingDeclaration, validateCaseReviews, validatePracticalVideoVerification, type PracticalBenchmarkProof, type PracticalCaseReview, type PracticalRecordingDeclaration, type PracticalVideoVerification } from "@shared/practicalBenchmarkPolicy";
+import { getExecuteChallengeForTd } from "./practicalExecuteChallenge";
+import { getBenchmarkRunForTd } from "./practicalBenchmarkRuns";
+import { validatePracticalRecordingDeclaration, validateCaseReviews, validatePracticalVideoVerification, type PracticalVideoProof, type PracticalCaseReview, type PracticalRecordingDeclaration, type PracticalVideoVerification } from "@shared/practicalBenchmarkPolicy";
 import {
-  CAPABILITY_PRACTICAL_PROOFS,
+  ACTIVE_CAPABILITY_PRACTICAL_PROOFS,
+  LEGACY_CAPABILITY_PRACTICAL_PROOFS,
   deriveCapabilityPracticalReview,
   getCapabilityPracticalProofDefinition,
   snapshotCapabilityPracticalRubric,
@@ -77,7 +78,7 @@ function parseFrozenRubric(value: unknown): CapabilityPracticalReviewRubric {
 }
 
 export function buildPublicPracticalDefinitions() {
-  return CAPABILITY_PRACTICAL_PROOFS.map((proof) => ({
+  return ACTIVE_CAPABILITY_PRACTICAL_PROOFS.map((proof) => ({
     key: proof.key,
     version: proof.version,
     title: proof.title,
@@ -87,7 +88,7 @@ export function buildPublicPracticalDefinitions() {
     mustShow: proof.mustShow,
     declarationPrompts: proof.declarationPrompts,
     realStudentDataAllowed: false,
-    sharedBenchmarkCaseCount: 3,
+    assessmentType: "single_recorded_walkthrough" as const,
   }));
 }
 
@@ -140,13 +141,19 @@ export async function submitPracticalCapabilityEvidence(input: {
   declaration: Record<string, unknown>;
   noRealStudentDataConfirmed: boolean;
   executeChallengeId?: string | null;
-  benchmarkRunId: string;
+  benchmarkRunId?: string | null;
   recording: PracticalRecordingDeclaration;
 }) {
   await assertPracticalEntry(input.tutorAssignmentId, input.tutorId);
 
   const definition = getCapabilityPracticalProofDefinition(input.proofKey);
   if (!definition) throw httpError(404, "Unknown practical capability proof.");
+  if (!ACTIVE_CAPABILITY_PRACTICAL_PROOFS.some((proof) => proof.key === definition.key)) {
+    throw httpError(409, "This historical Practical format can no longer accept new submissions.");
+  }
+  if (definition.key !== "service_readiness") {
+    throw httpError(409, "Only the integrated Service Readiness Practical is currently issued.");
+  }
   if (input.proofVersion !== definition.version) {
     throw httpError(409, "This practical proof version is no longer current.");
   }
@@ -173,43 +180,12 @@ export async function submitPracticalCapabilityEvidence(input: {
     throw httpError(409, "This practical proof is under integrity review and cannot be resubmitted yet.");
   }
 
-  // Recording-only incidents do not create an evidence submission. An
-  // assigned-TD-approved abandoned recording must still advance the issued
-  // case/Execute attempt number rather than reuse a stale submission count.
-  const issuedAttempt=await eligibleAttempt({
-    tutorAssignmentId:input.tutorAssignmentId,
-    tutorId:input.tutorId,
-    proofKey:definition.key,
-  });
-  if(!issuedAttempt.allowed || issuedAttempt.attemptNumber<1
-      || issuedAttempt.version!==definition.version)
-    throw httpError(409,issuedAttempt.reason||"This Practical attempt is not authorised for submission.");
-  const attemptNumber=issuedAttempt.attemptNumber;
-  const executeChallengeId = definition.key === "execute"
-    ? await assertCompletedExecuteChallenge({
-        tutorAssignmentId: input.tutorAssignmentId,
-        tutorId: input.tutorId,
-        attemptNumber,
-        challengeId: String(input.executeChallengeId || ""),
-      })
-    : null;
-  if (definition.key !== "execute" && input.executeChallengeId) {
-    throw httpError(400, "Only Execute may carry an Execute challenge reference.");
+  const attemptNumber = latest ? Number(latest.attempt_number) + 1 : 1;
+  if (input.benchmarkRunId || input.executeChallengeId) {
+    throw httpError(400, "The integrated Service Readiness Practical does not use a case bank or Execute challenge.");
   }
   const recordingBlockers=validatePracticalRecordingDeclaration(definition.key,input.recording);
   if(recordingBlockers.length)throw httpError(400,recordingBlockers.join(" "));
-  const issued=await requireCompletedBenchmark({
-    tutorAssignmentId:input.tutorAssignmentId,
-    tutorId:input.tutorId,
-    proofKey:definition.key,
-    attemptNumber,
-    runId:input.benchmarkRunId,
-    recordingDurationSeconds:input.recording.durationSeconds,
-  });
-  if(definition.key==="execute") {
-    const challenge=await getExecuteChallengeForTd(String(executeChallengeId),input.tutorAssignmentId,input.tutorId);
-    if(!challenge.completed)throw httpError(409,"The live Execute challenge is not complete.");
-  }
   const artifactUrl = normalizeArtifactUrl(input.artifactUrl);
   const declaration = validateDeclaration(definition, input.declaration);
   const rubricSnapshot = snapshotCapabilityPracticalRubric(definition.reviewRubric);
@@ -233,9 +209,10 @@ export async function submitPracticalCapabilityEvidence(input: {
          benchmark_run_id,
          recording_duration_seconds,
          recording_started_before_reveal_attested,
+         recording_started_before_walkthrough_attested,
          continuous_unedited_attested,
          setup_tools_demonstrated_attested
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11::jsonb, true, $12, $13, $14, true, true, true)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11::jsonb, true, NULL, NULL, $12, NULL, $13, true, true)
        RETURNING id, submitted_at`,
       [
         input.tutorAssignmentId,
@@ -249,9 +226,8 @@ export async function submitPracticalCapabilityEvidence(input: {
         JSON.stringify(definition.competencyLinks),
         rubricSnapshot.version,
         JSON.stringify(rubricSnapshot),
-        executeChallengeId,
-        issued.runId,
         input.recording.durationSeconds,
+        input.recording.recordingStartedBeforeWalkthrough === true,
       ],
     );
 
@@ -288,6 +264,8 @@ export async function getSpecialistPracticalEvidence(input: {
             e.execute_challenge_id,
             e.benchmark_run_id,
             e.recording_duration_seconds,
+            e.recording_retention_days,
+            e.recording_link_expires_at,
             e.submitted_at,
             r.outcome,
             r.feedback,
@@ -315,6 +293,8 @@ export async function getSpecialistPracticalEvidence(input: {
     executeChallengeId: row.execute_challenge_id || null,
     benchmarkRunId: row.benchmark_run_id || null,
     recordingDurationSeconds: row.recording_duration_seconds || null,
+    recordingRetentionDays: row.recording_retention_days == null ? null : Number(row.recording_retention_days),
+    recordingLinkExpiresAt: row.recording_link_expires_at || null,
     status: row.outcome || "submitted",
     feedback: row.feedback || null,
     reasonCode: row.reason_code || null,
@@ -367,6 +347,8 @@ export async function getPracticalReviewQueue(input: {
             e.execute_challenge_id,
             e.benchmark_run_id,
             e.recording_duration_seconds,
+            e.recording_retention_days,
+            e.recording_link_expires_at,
             e.submitted_at,
             p.pod_name,
             u.first_name,
@@ -404,6 +386,8 @@ export async function getPracticalReviewQueue(input: {
       artifactType: row.artifact_type,
       declaration: row.declaration,
       recordingDurationSeconds:Number(row.recording_duration_seconds||0),
+      recordingRetentionDays:Number(row.recording_retention_days||0),
+      recordingLinkExpiresAt:row.recording_link_expires_at || null,
       benchmark: row.benchmark_run_id ? await getBenchmarkRunForTd(
         String(row.benchmark_run_id),String(row.tutor_assignment_id),String(row.tutor_id)
       ) : null,
@@ -467,7 +451,7 @@ export async function reviewPracticalCapabilityEvidence(input: {
   criterionJudgments: CapabilityPracticalCriterionReviewInput[];
   feedback?: string | null;
   executeTraceVideoVerified?: boolean;
-  benchmarkCaseReviews:PracticalCaseReview[];
+  benchmarkCaseReviews?:PracticalCaseReview[];
   videoVerification:PracticalVideoVerification;
 }) {
   const access = await assertReviewerCanAccessEvidence(input);
@@ -482,24 +466,31 @@ export async function reviewPracticalCapabilityEvidence(input: {
     throw httpError(400, error instanceof Error ? error.message : "Invalid practical rubric review.");
   }
 
-  const benchmark=await getBenchmarkRunForTd(
-    String(access.row.benchmark_run_id||""),
-    String(access.row.tutor_assignment_id),
-    String(access.row.tutor_id),
-  );
-  if(!benchmark.completed || benchmark.history.length!==3 ||
-    Number(benchmark.proofVersion)!==Number(access.row.proof_version))
-    throw httpError(409,"The TD needs the complete original three-case benchmark for this recording.");
-  const caseKeys=benchmark.history.map((item:{caseKey:string})=>item.caseKey);
-  const caseBlockers=validateCaseReviews(caseKeys,input.benchmarkCaseReviews);
-  if(caseBlockers.length)throw httpError(400,caseBlockers.join(" "));
+  const benchmarkCaseReviews = input.benchmarkCaseReviews || [];
+  const integratedReadiness = String(access.row.proof_key) === "service_readiness";
+  let benchmark: Awaited<ReturnType<typeof getBenchmarkRunForTd>> | null = null;
+  if (!integratedReadiness) {
+    benchmark=await getBenchmarkRunForTd(
+      String(access.row.benchmark_run_id||""),
+      String(access.row.tutor_assignment_id),
+      String(access.row.tutor_id),
+    );
+    if(!benchmark.completed || benchmark.history.length!==3 ||
+      Number(benchmark.proofVersion)!==Number(access.row.proof_version))
+      throw httpError(409,"The TD needs the complete original three-case benchmark for this historical recording.");
+    const caseKeys=benchmark.history.map((item:{caseKey:string})=>item.caseKey);
+    const caseBlockers=validateCaseReviews(caseKeys,benchmarkCaseReviews);
+    if(caseBlockers.length)throw httpError(400,caseBlockers.join(" "));
+  } else if (benchmarkCaseReviews.length || access.row.benchmark_run_id || access.row.execute_challenge_id) {
+    throw httpError(409,"Service Readiness evidence must not be linked to a legacy case bank or Execute challenge.");
+  }
   const verificationBlockers=validatePracticalVideoVerification(
-    String(access.row.proof_key) as PracticalBenchmarkProof,input.videoVerification);
+    String(access.row.proof_key) as PracticalVideoProof,input.videoVerification);
   const durationMismatch=Math.abs(input.videoVerification.observedDurationSeconds-Number(access.row.recording_duration_seconds||0))>10;
   if(durationMismatch)verificationBlockers.push("The TD-observed video duration disagrees with the Specialist's declared original duration.");
   if(input.videoVerification.flaggedCutOrManipulation && derived.outcome!=="integrity_review")
     throw httpError(409,"Suspected video tampering requires an integrity-critical Fail and integrity review.");
-  const operationalRisks=benchmark.history.flatMap(item=>
+  const operationalRisks=(benchmark?.history || []).flatMap(item=>
     (item.operationHistory||[]).flatMap(operation=>operation.riskFlags||[]));
   const criticalOperationalRisks=new Set([
     "unobserved_claimed_independent","assisted_claimed_independent",
@@ -516,9 +507,9 @@ export async function reviewPracticalCapabilityEvidence(input: {
       "The saved examination operations contradict at least one issued system condition. An approved result cannot conceal that discrepancy.");
   if(derived.outcome==="approved" && (
     verificationBlockers.length>0 ||
-    input.benchmarkCaseReviews.some(c=>c.judgment!=="clear"||c.videoTraceMatched!==true)
+    benchmarkCaseReviews.some(c=>c.judgment!=="clear"||c.videoTraceMatched!==true)
   ))throw httpError(409,
-    "Cannot approve a recording with gaps, edits, missing setup, duration contradictions or a non-Clear issued case. Mark the corresponding observable criterion and document the failure.");
+    "Cannot approve a recording with gaps, edits, missing setup, duration contradictions or a non-Clear required demonstration. Mark the corresponding observable criterion and document the failure.");
   if (access.row.proof_key === "execute") {
     if (input.executeTraceVideoVerified !== true) {
       throw httpError(400, "The assigned TD must affirm that the challenge reference, three persisted turns and demonstration recording agree.");
@@ -582,7 +573,7 @@ export async function reviewPracticalCapabilityEvidence(input: {
         derived.reasonCode,
         feedback,
         access.row.proof_key==="execute" && input.executeTraceVideoVerified===true,
-        JSON.stringify(input.benchmarkCaseReviews),
+        JSON.stringify(benchmarkCaseReviews),
         JSON.stringify(input.videoVerification),
       ],
     );
@@ -628,7 +619,12 @@ export async function getPracticalCompletionStatus(tutorAssignmentId: string, tu
        ORDER BY e.proof_key, e.proof_version DESC, e.attempt_number DESC`,
     [tutorAssignmentId, tutorId],
   );
-  const proofs = CAPABILITY_PRACTICAL_PROOFS.map((proof) => {
+  const currentProofs = ACTIVE_CAPABILITY_PRACTICAL_PROOFS.map((proof) => {
+    const current = rows.rows.find((r) => r.proof_key === proof.key && Number(r.proof_version) === proof.version);
+    return { key: proof.key, version: proof.version, evidenceId: current?.id || null,
+      status: current?.outcome || (current ? "submitted" : "not_submitted") };
+  });
+  const legacyProofs = LEGACY_CAPABILITY_PRACTICAL_PROOFS.map((proof) => {
     const current = rows.rows.find((r) => r.proof_key === proof.key && Number(r.proof_version) === proof.version);
     return { key: proof.key, version: proof.version, evidenceId: current?.id || null,
       status: current?.outcome || (current ? "submitted" : "not_submitted") };
@@ -641,6 +637,15 @@ export async function getPracticalCompletionStatus(tutorAssignmentId: string, tu
     [tutorAssignmentId,tutorId],
   );
   const tdDecision = decisionRows.rows[0] || null;
+  // Preserve a previously completed v1-v3 Practicals sign-off as immutable
+  // pathway history. An incomplete legacy set never substitutes for the new
+  // integrated Service Readiness assessment.
+  const legacyGate = derivePracticalCompletionGate({
+    entryReady: entry.ready,
+    proofs: legacyProofs,
+    tdDecision,
+  });
+  const proofs = legacyGate.complete ? legacyProofs : currentProofs;
   const gate = derivePracticalCompletionGate({
     entryReady: entry.ready,
     proofs,
@@ -671,7 +676,7 @@ export async function recordPracticalTdCompletion(input: { tutorAssignmentId: st
       [input.tutorAssignmentId,input.tutorId],
     );
     const evidenceIds: Record<string,string> = {};
-    for (const proof of CAPABILITY_PRACTICAL_PROOFS) {
+    for (const proof of ACTIVE_CAPABILITY_PRACTICAL_PROOFS) {
       const row=latest.rows.find(x=>x.proof_key===proof.key && Number(x.proof_version)===proof.version);
       if (row?.outcome==="approved") evidenceIds[proof.key]=String(row.id);
       else if (input.decision==="approved") throw httpError(409,`Practical ${proof.key} is not approved at the current version.`);

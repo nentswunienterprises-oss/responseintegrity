@@ -9,7 +9,7 @@ import {
   resolvePracticalAttempt,
   type PracticalBenchmarkProof,
 } from "@shared/practicalBenchmarkPolicy";
-import { getCapabilityPracticalProofDefinition } from "@shared/capabilityPracticalEvidence";
+import { ACTIVE_CAPABILITY_PRACTICAL_PROOFS, getCapabilityPracticalProofDefinition } from "@shared/capabilityPracticalEvidence";
 import { getSpecialistRecordingRecovery } from "./practicalRecordingRecovery";
 
 function fail(status:number,message:string) {
@@ -27,6 +27,9 @@ const sqlRun=`SELECT id,tutor_assignment_id,tutor_id,proof_key,proof_version,
   FROM public.specialist_practical_benchmark_runs`;
 
 export async function eligibleAttempt(input:RunInput) {
+  if (!ACTIVE_CAPABILITY_PRACTICAL_PROOFS.some((proof) => proof.key === input.proofKey)) {
+    throw fail(410,"The case-based Practicals format is retired for new attempts. Use the current Service Readiness Practical.");
+  }
   const definition=getCapabilityPracticalProofDefinition(input.proofKey);
   if(!definition) throw fail(404,"Unknown Practicals benchmark.");
   const evidence=await pool.query(

@@ -1,19 +1,14 @@
 /**
- * Founder-approved Practicals video-observed common benchmarks.
- *
- * Every Specialist receives the same versioned THREE cases per Practical
- * (one continuous recording per Practical). Never expose case content in
- * browser bundles before the server reveals it during a recording.
- *
- * One unique random case per Specialist is not a comparable assessment bank.
- * Case IDs + outcomes must remain available to authorized TDs for longitudinal
- * cohort comparisons without revealing family or student data.
+ * Legacy versioned common-case policy retained for historical submissions and
+ * review. New attempts use the single Service Readiness walkthrough and do not
+ * issue or require a hidden case bank.
  */
 // v1 prototype cases were exposed in a public repository and are invalid as unseen exams.
 // v2+ must be privately authored and provided through the sealed database only.
 export const PRACTICAL_BENCHMARK_VERSION = 2;
-export const PRACTICAL_BENCHMARK_CASE_COUNT = 3;
+export const PRACTICAL_BENCHMARK_CASE_COUNT = 3; // legacy benchmark shape
 export type PracticalBenchmarkProof = "prepare" | "execute" | "evidence";
+export type PracticalVideoProof = PracticalBenchmarkProof | "service_readiness";
 export type PracticalCaseJudgment = "clear" | "partial" | "fail";
 
 /**
@@ -114,7 +109,7 @@ export function projectSpecialistPracticalActionEvent(input:{
 // Initial engineering time guesses are non-binding. Durations are recorded for
 // calibration; observable work and integrity govern approval.
 
-/** Specialists are evaluated on professional readiness, not their home or possessions. */
+/** Legacy case-driven recording instructions retained for historical reviews. */
 export const PRACTICAL_VIDEO_REQUIREMENTS = [
   "Begin one continuous screen, face/camera and microphone recording BEFORE the first case is revealed.",
   "Show the working setup, relevant devices, visible response/work surface, audio, internet and session tools before starting.",
@@ -127,21 +122,27 @@ export const PRACTICAL_VIDEO_REQUIREMENTS = [
 
 export type PracticalRecordingDeclaration = {
   durationSeconds: number;
-  recordingStartedBeforeReveal: boolean;
+  recordingStartedBeforeReveal?: boolean;
+  recordingStartedBeforeWalkthrough?: boolean;
   continuousUneditedRecording: boolean;
   setupToolsDemonstrated: boolean;
 };
 
 export function validatePracticalRecordingDeclaration(
-  proof: PracticalBenchmarkProof,
+  proof: PracticalVideoProof,
   input: PracticalRecordingDeclaration,
 ): string[] {
   const blockers:string[]=[];
   if (!Number.isSafeInteger(input.durationSeconds) || input.durationSeconds <= 0) {
     blockers.push("The original recording must have a positive measured whole-second duration.");
   }
-  if (input.recordingStartedBeforeReveal !== true) {
-    blockers.push("The recording must begin before the first case is revealed.");
+  const startedBeforeRequiredWork = proof === "service_readiness"
+    ? input.recordingStartedBeforeWalkthrough === true
+    : input.recordingStartedBeforeReveal === true;
+  if (!startedBeforeRequiredWork) {
+    blockers.push(proof === "service_readiness"
+      ? "The recording must begin before the readiness walkthrough starts."
+      : "The recording must begin before the first case is revealed.");
   }
   if (input.continuousUneditedRecording !== true) {
     blockers.push("Only one continuous, unedited recording may be submitted.");
@@ -182,28 +183,41 @@ export function validateCaseReviews(caseKeys: readonly string[], reviews: readon
 export type PracticalVideoVerification = {
   observedDurationSeconds: number;
   recordingContinuous: boolean;
-  recordingBeginsBeforeReveal: boolean;
-  allThreeCasesVisible: boolean;
+  recordingBeginsBeforeReveal?: boolean;
+  recordingBeginsBeforeWalkthrough?: boolean;
+  allThreeCasesVisible?: boolean;
+  requiredDemonstrationSegmentsVisible?: boolean;
   environmentAndToolsVisible: boolean;
   specialistScreenFaceVoiceObservable: boolean;
   recordingConsentVerified: boolean;
   recordingAccessRestricted: boolean;
   noRealStudentDataOrBystanders: boolean;
+  recordingRetentionConfirmed?: boolean;
   flaggedCutOrManipulation: boolean;
   flaggedTechnicalInterruption: boolean;
 };
 
 export function validatePracticalVideoVerification(
-  proof:PracticalBenchmarkProof,
+  proof:PracticalVideoProof,
   verification:PracticalVideoVerification,
 ): string[] {
   const blockers:string[]=[];
   if(!Number.isSafeInteger(verification.observedDurationSeconds)
     || verification.observedDurationSeconds<=0)
     blockers.push("TD must verify the positive measured duration of the full original recording.");
-  if(!verification.recordingContinuous || !verification.recordingBeginsBeforeReveal)
-    blockers.push("The TD could not verify an uninterrupted recording from before case reveal.");
-  if(!verification.allThreeCasesVisible) blockers.push("All three system-assigned situations must be observed.");
+  const beginsBeforeRequiredWork = proof === "service_readiness"
+    ? verification.recordingBeginsBeforeWalkthrough === true
+    : verification.recordingBeginsBeforeReveal === true;
+  if(!verification.recordingContinuous || !beginsBeforeRequiredWork)
+    blockers.push(proof === "service_readiness"
+      ? "The TD could not verify one uninterrupted recording from before the readiness walkthrough began."
+      : "The TD could not verify an uninterrupted recording from before case reveal.");
+  const requiredWorkVisible = proof === "service_readiness"
+    ? verification.requiredDemonstrationSegmentsVisible === true
+    : verification.allThreeCasesVisible === true;
+  if(!requiredWorkVisible) blockers.push(proof === "service_readiness"
+    ? "The TD could not observe every required readiness demonstration segment."
+    : "All three system-assigned situations must be observed.");
   if(!verification.environmentAndToolsVisible)
     blockers.push("The Specialist's delivery environment and relevant tools are not sufficiently observable.");
   if(!verification.specialistScreenFaceVoiceObservable)
@@ -212,6 +226,8 @@ export function validatePracticalVideoVerification(
     blockers.push("Recording consent must be verified against the issued assessment declaration.");
   if(!verification.recordingAccessRestricted)
     blockers.push("The original recording link must be demonstrably private to its authorised reviewer.");
+  if(proof === "service_readiness" && verification.recordingRetentionConfirmed !== true)
+    blockers.push("The TD must confirm the 90-day original recording retention rule.");
   if(!verification.noRealStudentDataOrBystanders)
     blockers.push("Do not approve recordings exposing real student data or unrelated people.");
   if(verification.flaggedCutOrManipulation)

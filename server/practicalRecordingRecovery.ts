@@ -1,6 +1,6 @@
 import { pool } from "./db";
 import type { PracticalBenchmarkProof } from "@shared/practicalBenchmarkPolicy";
-import { getCapabilityPracticalProofDefinition } from "@shared/capabilityPracticalEvidence";
+import { ACTIVE_CAPABILITY_PRACTICAL_PROOFS, getCapabilityPracticalProofDefinition } from "@shared/capabilityPracticalEvidence";
 
 const fail=(status:number,message:string)=>Object.assign(new Error(message),{status});
 type AssignedRun={tutorAssignmentId:string;tutorId:string;proofKey:PracticalBenchmarkProof;runId:string};
@@ -35,6 +35,8 @@ export async function getSpecialistRecordingRecovery(input:{tutorAssignmentId:st
 export async function requestPracticalRecordingRecovery(input:AssignedRun & {
  reason:RecoveryReason;incidentNote:string;
 }) {
+ if(!ACTIVE_CAPABILITY_PRACTICAL_PROOFS.some(proof=>proof.key===input.proofKey))
+   throw fail(410,"Recording recovery is retired with the case-based Practical. Submit the current Service Readiness Practical instead.");
  if(input.incidentNote.trim().length<30||input.incidentNote.trim().length>3000)
    throw fail(400,"Describe the recording interruption and what was lost (30–3000 characters).");
  const client=await pool.connect();

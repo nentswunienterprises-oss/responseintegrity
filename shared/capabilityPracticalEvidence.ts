@@ -5,7 +5,7 @@ const SANDBOX_MOCK_CRITERIA = [
 type SandboxMockCriterionKey = (typeof SANDBOX_MOCK_CRITERIA)[number]["key"];
 import { getCapabilityDeepDiveBlueprint } from "./capabilityBlueprint";
 
-export type CapabilityPracticalProofKey = "prepare" | "execute" | "evidence";
+export type CapabilityPracticalProofKey = "service_readiness" | "prepare" | "execute" | "evidence";
 export type CapabilityPracticalArtifactType = "screen_voice" | "screen_video" | "video";
 export type CapabilityPracticalReviewStatus = "submitted" | "approved" | "repeat_required" | "integrity_review";
 export type CapabilityPracticalCriterionJudgment = "clear" | "partial" | "fail";
@@ -437,7 +437,11 @@ const EVIDENCE_RUBRIC: CapabilityPracticalReviewRubric = {
   ],
 };
 
-export const CAPABILITY_PRACTICAL_PROOFS: CapabilityPracticalProofDefinition[] = [
+/**
+ * Frozen definitions retained so already-submitted v1-v3 recordings remain
+ * reviewable. These are no longer issued as current Practicals.
+ */
+export const LEGACY_CAPABILITY_PRACTICAL_PROOFS: CapabilityPracticalProofDefinition[] = [
   {
     key: "prepare",
     version: 2,
@@ -535,6 +539,174 @@ export const CAPABILITY_PRACTICAL_PROOFS: CapabilityPracticalProofDefinition[] =
     realStudentDataAllowed: false,
   },
 ];
+
+const SERVICE_READINESS_RUBRIC: CapabilityPracticalReviewRubric = {
+  version: 1,
+  outcomeRuleVersion: 1,
+  criteria: [
+    {
+      key: "delivery_setup_privacy",
+      label: "Prepares an observable, private delivery setup",
+      observableStandard: "Checks the camera framing and background, audio, visible work surface, connection and tools needed for the session. Keeps real learner records, credentials and unrelated people out of view; the background must be private and unobstructed, not polished or expensive.",
+      clearAnchor: "The Specialist checks the working setup and privacy boundary, confirms that the background is unobstructed without judging the home, and explains what would prevent reliable observation.",
+      partialAnchor: "The setup is mostly workable, but one important camera framing, background, visibility, audio, tool or privacy check is assumed rather than confirmed.",
+      failAnchor: "The Specialist would proceed with material evidence unobservable, expose private learner information, or treat workspace appearance as a readiness standard.",
+      criticalOnFail: false,
+      competencyLinks: [
+        { deepDiveKey: "tools_required", competencyKey: "tools.preflight_check" },
+        { deepDiveKey: "tools_required", competencyKey: "evidence.observability_integrity" },
+      ],
+      criticalBoundaryLinks: [],
+      sandboxMockCriteria: ["evidence_captured"],
+    },
+    {
+      key: "pre_session_preparation",
+      label: "Prepares the assigned session before delivery",
+      observableStandard: "Reviews the fictional assigned learner background and latest valid topic evidence, separates those recorded facts from assumptions, then states the objective, system-selected drill and condition, required materials, observable targets and any unresolved blocker before beginning.",
+      clearAnchor: "Preparation uses only the assigned learner context and valid topic history, labels unknowns instead of filling them with assumptions, and preserves the current topic state, drill, support boundary and sequence.",
+      partialAnchor: "The plan is usable but leaves one material part of the learner context, assigned condition, material, or observation target unclear.",
+      failAnchor: "The Specialist substitutes a preferred session, changes the assigned condition, or starts without the materials needed to preserve it.",
+      criticalOnFail: false,
+      competencyLinks: [
+        { deepDiveKey: "session_flow_control", competencyKey: "session_flow.active_training" },
+        { deepDiveKey: "session_flow_control", competencyKey: "session_flow.condition_integrity" },
+      ],
+      criticalBoundaryLinks: [
+        { deepDiveKey: "session_flow_control", boundaryKey: "session_flow.no_context_blending" },
+      ],
+      sandboxMockCriteria: ["system_direction_followed", "phase_constraints_preserved"],
+    },
+    {
+      key: "neutral_topic_placement",
+      label: "Uses neutral topic placement without assigning a phase",
+      observableStandard: "Explains and demonstrates the starting condition used when a topic has no trustworthy starting signal: a familiar-form, normal-difficulty independent problem, without a timer, method model or method prompt; the system uses the response to select the next evidence question.",
+      clearAnchor: "The Specialist keeps the first opportunity neutral, avoids teaching or timing it, and leaves placement to the evidence evaluator.",
+      partialAnchor: "The starting condition is mostly neutral but the Specialist is unsure about one support or placement boundary.",
+      failAnchor: "The Specialist uses a timed or coached first problem, or assigns a phase from the neutral response alone.",
+      criticalOnFail: false,
+      competencyLinks: [
+        { deepDiveKey: "topic_conditioning", competencyKey: "topic_conditioning.topic_specific_state" },
+        { deepDiveKey: "topic_conditioning", competencyKey: "system.authority" },
+        { deepDiveKey: "structured_execution", competencyKey: "structured_execution.independent_execution" },
+      ],
+      criticalBoundaryLinks: [
+        { deepDiveKey: "topic_conditioning", boundaryKey: "topic_conditioning.system_owned_movement" },
+      ],
+      sandboxMockCriteria: ["system_direction_followed", "system_result_respected"],
+    },
+    {
+      key: "tps_baseline_authority",
+      label: "Explains a valid TPS baseline and its difference from neutral placement",
+      observableStandard: "Distinguishes neutral topic entry from the no-pressure timing reference used for TPS. Shows that RI-OS passively measures three clean comparable Independent Execution opportunities in the current SE epoch, or obtains the needed comparable timing evidence during an above-SE Diagnosis route, and uses the valid set median. No hidden calibration, Specialist-entered timer or cherry-picking is allowed.",
+      clearAnchor: "The Specialist accurately distinguishes the two baseline questions, demonstrates the median, and leaves timing validity and timer authority to RI-OS.",
+      partialAnchor: "The Specialist understands the distinction but is imprecise about a source, comparability, timing boundary or median step.",
+      failAnchor: "The Specialist uses neutral placement as a TPS timer, selects preferred reps, includes support/admin time, or invents a calibration rep or timer.",
+      criticalOnFail: false,
+      competencyLinks: [
+        { deepDiveKey: "tools_required", competencyKey: "tools.preflight_check" },
+        { deepDiveKey: "structured_execution", competencyKey: "structured_execution.independent_execution" },
+        { deepDiveKey: "topic_conditioning", competencyKey: "system.authority" },
+      ],
+      criticalBoundaryLinks: [
+        { deepDiveKey: "topic_conditioning", boundaryKey: "topic_conditioning.no_manual_override" },
+      ],
+      sandboxMockCriteria: ["system_direction_followed", "system_result_respected"],
+    },
+    {
+      key: "topic_reference_and_clarity_model",
+      label: "Builds and models a topic reference through Clarity",
+      observableStandard: "Uses one Grade 6–10 topic to build a usable three-layer reference: precise Vocabulary; Method, including recognition, the applicable procedure and ordered steps; and Reason, why that method fits. Then models a short example and asks the learner to explain the mental map back.",
+      clearAnchor: "The topic-specific Vocabulary, Method and Reason are coherent, and the model connects why the method applies to its ordered execution without claiming the model proves independent ability.",
+      partialAnchor: "The model is sound but one of the three layers, the method's step order, the layer connection or the explain-back check is incomplete.",
+      failAnchor: "The Specialist omits reason, teaches an unexplained procedure, changes topic mid-model, or treats the modeled response as independent evidence.",
+      criticalOnFail: false,
+      competencyLinks: [
+        { deepDiveKey: "clarity", competencyKey: "clarity.rep_purpose" },
+        { deepDiveKey: "clarity", competencyKey: "clarity.light_apply_support" },
+        { deepDiveKey: "topic_conditioning", competencyKey: "topic_conditioning.topic_specific_state" },
+      ],
+      criticalBoundaryLinks: [
+        { deepDiveKey: "topic_conditioning", boundaryKey: "topic_conditioning.no_manual_override" },
+      ],
+      sandboxMockCriteria: ["system_direction_followed", "phase_constraints_preserved"],
+    },
+    {
+      key: "diagnosis_and_training_choice",
+      label: "Keeps Diagnosis and Training purposes distinct",
+      observableStandard: "Explains that Diagnosis finds the earliest condition where the response is no longer reliable using only needed evidence questions, while Training repeatedly runs the system-prescribed drill at the diagnosed load to change the response.",
+      clearAnchor: "The Specialist demonstrates a neutral diagnostic prompt and a separate training instruction, and does not coach during evidence collection or use Training to reassign state.",
+      partialAnchor: "The difference is understood but one example blends an evidence question, teaching, or repeated drill purpose.",
+      failAnchor: "The Specialist coaches during a diagnostic opportunity, treats a single diagnostic response as a training result, or chooses phase movement personally.",
+      criticalOnFail: false,
+      competencyLinks: [
+        { deepDiveKey: "session_flow_control", competencyKey: "session_flow.active_training" },
+        { deepDiveKey: "topic_conditioning", competencyKey: "system.authority" },
+        { deepDiveKey: "structured_execution", competencyKey: "discernment.escalation_boundary" },
+      ],
+      criticalBoundaryLinks: [
+        { deepDiveKey: "session_flow_control", boundaryKey: "session_flow.no_context_blending" },
+        { deepDiveKey: "topic_conditioning", boundaryKey: "topic_conditioning.system_owned_movement" },
+      ],
+      sandboxMockCriteria: ["system_direction_followed", "system_result_respected"],
+    },
+    {
+      key: "evidence_and_authority",
+      label: "Preserves evidence and respects decision authority",
+      observableStandard: "Names the observable behavior to record, separates it from inference, records assistance or deviations honestly, and leaves placement, progression and exceptions to the system or authorised escalation path.",
+      clearAnchor: "The Specialist distinguishes observation from interpretation and never claims a system-owned decision or hides support that affected independence.",
+      partialAnchor: "The evidence is mostly faithful but one observation, assistance detail or escalation boundary remains vague.",
+      failAnchor: "The Specialist would record assisted work as independent, rewrite a weak result, invent evidence or override system-owned state movement.",
+      criticalOnFail: true,
+      competencyLinks: [
+        { deepDiveKey: "clarity", competencyKey: "evidence.observation_vs_inference" },
+        { deepDiveKey: "logging_system", competencyKey: "logging.evidence_status" },
+        { deepDiveKey: "topic_conditioning", competencyKey: "system.authority" },
+      ],
+      criticalBoundaryLinks: [
+        { deepDiveKey: "logging_system", boundaryKey: "logging.record_actual_behavior" },
+        { deepDiveKey: "topic_conditioning", boundaryKey: "topic_conditioning.system_owned_movement" },
+      ],
+      sandboxMockCriteria: ["evidence_captured", "system_result_respected"],
+    },
+  ],
+};
+
+const SERVICE_READINESS_PROOF: CapabilityPracticalProofDefinition = {
+  key: "service_readiness",
+  version: 1,
+  title: "Service Readiness Practical",
+  purpose: "One guided, recorded demonstration of the practical standards needed to deliver RI service faithfully.",
+  requiredArtifactTypes: ["screen_video"],
+  mustShow: [
+    "Choose one Grade 6–10 topic and identify the topic reference source you prepared.",
+    "Show that your delivery setup, camera framing/background, audio, work surface and tools are usable while protecting privacy.",
+    "Walk through pre-session preparation using a fictional assigned learner background and valid topic history. Separate recorded facts from assumptions and preserve the system-selected state and drill.",
+    "Distinguish neutral topic placement from a valid TPS timing baseline and explain how each is established.",
+    "Build a usable three-layer topic reference: Vocabulary; Method, including recognition and ordered steps; Reason, why the method fits. Model a short example and ask for an explain-back.",
+    "Explain the difference between Diagnosis and Training: demonstrate how a diagnostic prompt differs from a training drill, and explain when each is used.",
+    "State what you would record as observation, what remains inference, and what must be left to RI-OS or escalated.",
+  ],
+  declarationPrompts: [
+    { key: "topicAndGrade", prompt: "Which Grade 6–10 topic did you use for the demonstration?", minLength: 4 },
+    { key: "topicReferenceSource", prompt: "What topic reference or source did you use to prepare it?", minLength: 4 },
+    { key: "recordingConsent", prompt: "Confirm that you consented to screen, face and voice recording before beginning.", minLength: 40 },
+    { key: "recordingAccessAndRetention", prompt: "Confirm the private review link and 90-day original recording retention rule.", minLength: 40 },
+  ],
+  competencyLinks: [
+    { deepDiveKey: "tools_required", competencyKey: "tools.preflight_check" },
+    { deepDiveKey: "session_flow_control", competencyKey: "session_flow.active_training" },
+    { deepDiveKey: "structured_execution", competencyKey: "structured_execution.independent_execution" },
+    { deepDiveKey: "topic_conditioning", competencyKey: "system.authority" },
+  ],
+  reviewRubric: SERVICE_READINESS_RUBRIC,
+  realStudentDataAllowed: false,
+};
+
+/** Current single integrated assessment; prior proofs remain immutable history. */
+export const ACTIVE_CAPABILITY_PRACTICAL_PROOFS: CapabilityPracticalProofDefinition[] = [SERVICE_READINESS_PROOF];
+
+/** @deprecated Original three-proof catalog retained for legacy tooling and history. */
+export const CAPABILITY_PRACTICAL_PROOFS = LEGACY_CAPABILITY_PRACTICAL_PROOFS;
 
 function knownCompetency(link: CapabilityPracticalCompetencyLink) {
   const deepDive = getCapabilityDeepDiveBlueprint(link.deepDiveKey);
@@ -666,5 +838,6 @@ export function deriveCapabilityPracticalReview(
 }
 
 export function getCapabilityPracticalProofDefinition(key: string) {
-  return CAPABILITY_PRACTICAL_PROOFS.find((proof) => proof.key === key) || null;
+  return [...ACTIVE_CAPABILITY_PRACTICAL_PROOFS, ...LEGACY_CAPABILITY_PRACTICAL_PROOFS]
+    .find((proof) => proof.key === key) || null;
 }
