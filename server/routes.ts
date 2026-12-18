@@ -15845,8 +15845,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const { data: enrollment, error: enrollmentError } = await selectLatestParentEnrollment({
         parentId: userId,
-        primarySelect: "id, user_id, assigned_tutor_id, assigned_student_id, student_full_name, student_grade, parent_email",
-        fallbackSelect: "id, user_id, assigned_tutor_id, student_full_name, student_grade, parent_email",
+        primarySelect: "id, user_id, assigned_tutor_id, assigned_student_id, student_full_name, student_grade, parent_email, is_sandbox_account, current_step",
+        fallbackSelect: "id, user_id, assigned_tutor_id, student_full_name, student_grade, parent_email, is_sandbox_account, current_step",
       });
 
       if (enrollmentError || !enrollment?.assigned_tutor_id) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import express from 'express';
 import { createServer } from 'node:http';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createDemandDatabase, serveDemandDatabase } from './testing/demandDatabase';
 import { resolveParentBillingEntryType } from '../shared/demandProduction';
 
@@ -219,6 +219,25 @@ test('real HTTP signup → Gateway → qualification → handover → assignment
   });
 
   await t.test('Sandbox proposal acceptance bypasses Demand review without fabricating qualification or entry evidence',async()=>{
+    // Exercise the real billing/quota/scheduling continuation, rather than
+    // allowing checkout to pass with a missing membership table.
+    await db.exec(await readFile(new URL('../migrations/2026-05-24_add_session_billing_architecture.sql', import.meta.url), 'utf8'));
+    await db.exec(`ALTER TABLE membership_months
+      ADD COLUMN package_key text, ADD COLUMN planned_sessions_per_week integer,
+      ADD COLUMN session_price numeric, ADD COLUMN specialist_per_session_amount numeric,
+      ADD COLUMN platform_per_session_amount numeric, ADD COLUMN specialist_earned_amount numeric,
+      ADD COLUMN specialist_payable_amount numeric, ADD COLUMN payout_status text;
+      ALTER TABLE scheduled_sessions
+      ADD COLUMN scheduled_end timestamptz, ADD COLUMN timezone text, ADD COLUMN workflow_stage text,
+      ADD COLUMN parent_confirmed boolean, ADD COLUMN tutor_confirmed boolean,
+      ADD COLUMN google_calendar_id text, ADD COLUMN google_event_id text, ADD COLUMN google_meet_url text,
+      ADD COLUMN google_conference_id text, ADD COLUMN google_meet_space_name text, ADD COLUMN google_meet_code text,
+      ADD COLUMN host_account_id text, ADD COLUMN attendance_status text, ADD COLUMN recording_status text,
+      ADD COLUMN recording_file_id text, ADD COLUMN recording_detected_at timestamptz,
+      ADD COLUMN transcript_status text, ADD COLUMN transcript_file_id text, ADD COLUMN transcript_detected_at timestamptz,
+      ADD COLUMN attendance_report_file_id text, ADD COLUMN cohost_sync_status text, ADD COLUMN cohost_sync_error text,
+      ADD COLUMN last_artifact_sync_at timestamptz, ADD COLUMN last_meet_sync_error text;`);
+    await db.query("UPDATE tutor_assignments SET operational_mode='sandbox' WHERE tutor_id='specialist'");
     await db.query("INSERT INTO users(id,role,name,email) VALUES ('sandbox-parent','parent','Sandbox Parent','sandbox-parent@example.test')");
     await db.query("INSERT INTO parents(user_id,onboarding_type) VALUES ('sandbox-parent','pending')");
     const studentId='legacy-sandbox-student';
@@ -238,9 +257,35 @@ test('real HTTP signup → Gateway → qualification → handover → assignment
     assert.equal(prepared.sandboxCheckout,true);
     assert.equal(prepared.paymentStatus,'UNPAID');
 
+    const weeklySlots={timezone:'Africa/Johannesburg',slots:[
+      {scheduledStart:'2026-12-16T13:00:00.000Z'}, {scheduledStart:'2026-12-18T15:00:00.000Z'},
+    ]};
+    const pendingLive=await request('POST','/api/parent/training-sessions/schedule-week','legacy',weeklySlots);
+    assert.equal(pendingLive.status,409);
+    assert.equal(pendingLive.body.message,'Application review and entry selection must be completed before service.');
+    const unpaid=await request('POST','/api/parent/training-sessions/schedule-week','sandbox-parent',weeklySlots);
+    assert.equal(unpaid.status,402,'Sandbox entry does not waive package payment');
+
     const confirmed=await ok('POST','/api/parent/proposal/accept','sandbox-parent',{completeSandboxPayment:true});
     assert.equal(confirmed.paymentStatus,'PAID');
     assert.equal(confirmed.sandbox,true);
+
+    const membership=(await db.query('SELECT * FROM membership_months WHERE parent_id=$1 AND student_id=$2',['sandbox-parent',studentId])).rows[0];
+    assert.equal(membership?.is_sandbox,true);
+    assert.equal(membership?.sessions_remaining,8);
+    const scheduled=await ok('POST','/api/parent/training-sessions/schedule-week','sandbox-parent',weeklySlots);
+    assert.equal(scheduled.createdCount,2);
+    assert.ok(scheduled.sessions.every((session:any)=>session.parent_confirmed===true && session.tutor_confirmed===false));
+    const replay=await ok('POST','/api/parent/training-sessions/schedule-week','sandbox-parent',weeklySlots);
+    assert.equal(replay.createdCount,0,'Retrying a week must not duplicate its bookings');
+    assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM scheduled_sessions WHERE student_id=$1',[studentId])).rows[0].count,2);
+    assert.equal((await db.query('SELECT sessions_remaining FROM membership_months WHERE id=$1',[membership.id])).rows[0].sessions_remaining,8,
+      'Booking does not consume delivered-session credit');
+    await db.query('UPDATE membership_months SET sessions_used=8,sessions_remaining=0 WHERE id=$1',[membership.id]);
+    const exhausted=await request('POST','/api/parent/training-sessions/schedule-week','sandbox-parent',weeklySlots);
+    assert.equal(exhausted.status,409);
+    assert.match(exhausted.body.message,/Simulated package exhausted/);
+    assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM scheduled_sessions WHERE student_id=$1',[studentId])).rows[0].count,2);
 
     const sandboxEnrollment=(await db.query("SELECT * FROM parent_enrollments WHERE id=$1",[enrollment.id])).rows[0];
     assert.equal(sandboxEnrollment.status,'session_booked');

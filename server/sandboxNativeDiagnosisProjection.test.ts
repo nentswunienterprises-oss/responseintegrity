@@ -75,6 +75,31 @@ test("prepare and submit share projected truth and invalidate older issued forms
   assert.match(native, /prepared.formId !== input.formId[\s\S]*opportunity is stale/);
 });
 
+test("every probe and response class exposes its graded evidence without changing authored truth", () => {
+  for (const probeId of Object.keys(DIAGNOSIS_PROBES) as Array<SandboxDiagnosisOutcomeDefinition["probeId"]>) {
+    for (const behaviorClass of ["supported", "near_stable", "conditional", "breakdown"] as const) {
+      for (const version of [1, 2]) {
+        const original = { ...fixture(probeId, behaviorClass), version, trajectoryClass: behaviorClass };
+        const snapshot = structuredClone(original);
+        const projected = projectSandboxNativeDiagnosisOutcome(original);
+        // Reconstruct only from the public narrative/protocol, independently
+        // of the authored answer selected above.
+        const observations = DIAGNOSIS_PROBES[probeId].dimensions.map(dimensionId => {
+          if (probeId === "stack.normal_independent" && ["clarity.vocabulary", "clarity.reason"].includes(dimensionId)) {
+            return { dimensionId, behaviorId: "not_observed" };
+          }
+          const matches = DIAGNOSIS_OBSERVATION_MATRIX[dimensionId].options.filter(option => projected.studentBehavior.includes(option.detail));
+          assert.equal(matches.length, 1, `${probeId}/${behaviorClass}/v${version}/${dimensionId} must be unambiguous`);
+          return { dimensionId, behaviorId: matches[0].id };
+        });
+        assert.equal(compareSandboxDiagnosisProbe({ sequenceNumber: 1, sessionNumber: 1, phase: "Clarity", outcome: projected,
+          submitted: { probeId, supportEvent: "none", observations } }).observationExact, true);
+        assert.deepEqual(original, snapshot, "Keep historical authored evidence immutable");
+      }
+    }
+  }
+});
+
 test("first native Diagnosis initializes only an owned Sandbox trajectory before loading it", () => {
   const source = readFileSync(new URL("./sandboxRediagnosis.ts", import.meta.url), "utf8");
   const native = source.slice(source.indexOf("export async function prepareSandboxLiveEvidenceSimulation"));

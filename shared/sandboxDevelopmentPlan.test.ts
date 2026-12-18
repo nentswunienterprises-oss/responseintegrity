@@ -72,15 +72,28 @@ test('all six profiles reach each subsequent phase through the unchanged evaluat
  }
 });
 
-test('one synthetic learner can progress sequentially from Clarity through Time Pressure Stability',()=>{
- for(const profile of SANDBOX_BEHAVIOR_PROFILE_IDS_V1) {
+test('12 fresh six-profile rosters can progress sequentially through all four phases',()=>{
+ // Isolated engine regression with an accurate observer and public-contract
+ // scenes. This does not claim native browser or deployed-bank acceptance.
+ for(let account=0;account<12;account++) {
+ const seeds:string[]=[];
+ for(let learner=0;learner<6;learner++) {
+  const seed=selectSandboxBehaviorProfileSeed({baseSeed:`fresh-account-${account}-learner-${learner}`,
+   existingSeeds:seeds,preferredProfiles:sandboxPrerequisiteAllocationPreference({activeSeeds:seeds})});
+  seeds.push(seed);
+ }
+ assert.equal(new Set(seeds.map(resolveSandboxBehaviorProfile)).size,6);
+ assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:seeds,uninitializedStudents:0}),'established');
+ const initialSeeds=[...seeds];
+ for(const seed of seeds) {
+  const profile=resolveSandboxBehaviorProfile(seed);
   let tags=[marker],previous:any=null,sequence=0,session=0;
   let state:any={phase:'Clarity',stability:'Low',progressionAuthority:'building'};
   const phasesReached=new Set<TopicPhase>();
   for(let lesson=0;lesson<40 && state.progressionAuthority!=='transfer_maintenance';lesson++) {
    const phase=state.phase as TopicPhase;
    phasesReached.add(phase);
-   const run=runLesson({seed:seedFor(profile),phase,state,tags,previous,session:++session,sequence});
+   const run=runLesson({seed,phase,state,tags,previous,session:++session,sequence});
    ({tags,previous,sequence}=run);
    assert.equal(run.result.systemOutcomeMatched,true,`${profile} session ${session}`);
    assert.equal(run.result.canonicalRoute.route,'normal_training',`${profile} session ${session}`);
@@ -89,6 +102,8 @@ test('one synthetic learner can progress sequentially from Clarity through Time 
   assert.deepEqual([...phasesReached],phases);
   assert.equal(state.phase,'Time Pressure Stability',`${profile} must reach the final phase`);
   assert.equal(state.progressionAuthority,'transfer_maintenance',`${profile} must complete final-phase exit confirmation`);
+ }
+ assert.deepEqual(seeds,initialSeeds,'Progression must not reseed existing learners');
  }
 });
 
