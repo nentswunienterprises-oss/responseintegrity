@@ -79,7 +79,7 @@ export function getSandboxCoverageGuidance(key: string, category: string, label:
         whatCounts: "A distinct completed opportunity with a recorded recovery response and valid linked evidence. The recovery must be observable in the saved record.",
       },
       prerequisite: {
-        whatToDo: "Continue an assigned Sandbox Training trajectory in Structured Execution, Controlled Discomfort, or Time Pressure Stability. While this requirement remains open, trajectory planning prioritizes an unseen authored rep that can present the separate check. When the runner flags it after the breakdown observation, carry out the check and record what the student actually does.",
+        whatToDo: "Continue an assigned Sandbox Training trajectory in Structured Execution, Controlled Discomfort, or Time Pressure Stability. Continue the prescribed lesson and preserve its conditions. The runner can prioritize an unseen check only when the student's natural developmental response supports it. If a breakdown calls for a separate prerequisite check, follow the runner's instructions and record what the student actually does. If your assigned students have no eligible Training route, or valid progression repeatedly produces no checks, raise this coverage gap with your Territory Director rather than forcing a breakdown.",
         whatCounts: "A distinct completed rep where the runner presents the separate prerequisite check and its result is captured accurately with the required evidence. The original breakdown alone does not count, and repeating the same authored opportunity does not add a second count.",
       },
       routing: {

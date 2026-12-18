@@ -2,7 +2,7 @@ import { confidentialReference, ensurePrivateBucket, createConfidentialDownloadH
 import { captureDemandParent } from "./demandCapture";
 import { normalizeScheduledInstant, normalizeScheduledTimeZone } from "./bookingTimezone";
 import { registerDemandProductionRoutes } from "./demandProduction";
-import { demandAssignmentBlock, resolveEntryType } from "../shared/demandProduction";
+import { demandAssignmentBlock, resolveEntryType, resolveParentBillingEntryType } from "../shared/demandProduction";
 import { updateDiagnosisProposalSnapshotPackage } from "@shared/diagnosisProposalCopy";
 import type { Express, Request, Response } from "express";
 import { v4 as uuidv4 } from "uuid";
@@ -4317,7 +4317,7 @@ async function getParentBillingModel(parentId: string) {
           [parentId],
         ),
         pool.query(
-          `SELECT id, onboarding_type, demand_flow_version, is_sandbox_account
+          `SELECT id, demand_flow_version, is_sandbox_account
              FROM public.parent_enrollments
             WHERE user_id::text = $1::text
             ORDER BY updated_at DESC
@@ -4328,21 +4328,10 @@ async function getParentBillingModel(parentId: string) {
 
       const parent = parentResult.rows[0] || null;
       const enrollment = enrollmentResult.rows[0] || null;
-      let onboardingType = resolveEntryType(parent);
-      const enrollmentEntryType = resolveEntryType(enrollment);
-      const isSandboxEnrollment = Boolean(enrollment?.is_sandbox_account);
-      const isLegacyEnrollment = Number(enrollment?.demand_flow_version) === 0;
-
-      // Emergency/local Proof must derive billing authority from the same
-      // direct database as the authenticated session. Sandbox and proven
-      // pre-migration enrollments are outside the Demand Production review gate.
-      if (isSandboxEnrollment || isLegacyEnrollment) {
-        if (enrollmentEntryType === "pilot" || enrollmentEntryType === "commercial") {
-          onboardingType = enrollmentEntryType;
-        } else if (!onboardingType || onboardingType === "pending") {
-          onboardingType = "commercial";
-        }
-      }
+      // The qualification and entry-selection review gate is for real parent
+      // accounts. Synthetic Sandbox and proven legacy enrollments retain their
+      // established service path without recording qualification evidence.
+      const onboardingType = resolveParentBillingEntryType(parent, enrollment);
 
       return {
         data: {
@@ -4364,26 +4353,30 @@ async function getParentBillingModel(parentId: string) {
     }
   }
 
-  const { data, error } = await supabase
-    .from("parents")
-    .select("onboarding_type, affiliate_code, affiliate_type")
-    .eq("user_id", parentId)
-    .maybeSingle();
-
-  let onboardingType = resolveEntryType(data);
-  // Preserve the former commercial fallback only for a proven pre-migration enrollment.
-  if (!data && !error) {
-    const legacy = await supabase.from("parent_enrollments").select("id")
-      .eq("user_id", parentId).eq("demand_flow_version", 0).limit(1).maybeSingle();
-    if (legacy.error) return { data: { onboardingType: null, affiliateCode: null, affiliateType: null }, error: legacy.error };
-    if (legacy.data) onboardingType = "commercial";
+  const [{ data: parent, error }, { data: enrollment, error: enrollmentError }] = await Promise.all([
+    supabase
+      .from("parents")
+      .select("onboarding_type, affiliate_code, affiliate_type")
+      .eq("user_id", parentId)
+      .maybeSingle(),
+    supabase
+      .from("parent_enrollments")
+      .select("demand_flow_version, is_sandbox_account")
+      .eq("user_id", parentId)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+  if (enrollmentError) {
+    return { data: { onboardingType: null, affiliateCode: null, affiliateType: null }, error: enrollmentError };
   }
+  const onboardingType = resolveParentBillingEntryType(parent, enrollment);
 
   return {
     data: {
       onboardingType,
-      affiliateCode: data?.affiliate_code || null,
-      affiliateType: data?.affiliate_type || null,
+      affiliateCode: parent?.affiliate_code || null,
+      affiliateType: parent?.affiliate_type || null,
     },
     error,
   };
@@ -13671,7 +13664,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
     async (req: Request, res: Response) => {
       try {
         const { tutorId } = req.params;
-        const targetCount = SANDBOX_REQUIRED_ACCOUNT_COUNT + 1;
+        let targetCount = SANDBOX_REQUIRED_ACCOUNT_COUNT + 1;
+        // Keep the ordinary seventh-account behavior. For larger pre-existing
+        // rosters, allow precisely one additional fresh slot only when the
+        // persisted development ledger is open and every current V4 learner
+        // lacks requisite roster capacity. Never retire or reseed a student.
+        const assignment = await storage.getTutorAssignment(tutorId);
+        if (assignment?.id && await getTutorCertificationMode(tutorId) === "sandbox") {
+          const roster = await pool.query(
+            `SELECT COUNT(*)::int AS count FROM public.parent_enrollments
+              WHERE assigned_tutor_id = $1 AND is_sandbox_account = true
+                AND status::text = ANY($2::text[])`,
+            [tutorId, [...ACTIVE_PARENT_ENROLLMENT_STATUSES]],
+          );
+          const rosterCount = Number(roster.rows[0]?.count || 0);
+          if (rosterCount >= targetCount) {
+            const readiness = await getSandboxCapabilityReadiness({ tutorAssignmentId: assignment.id, tutorId });
+            const qualification = "qualification" in readiness ? readiness.qualification : null;
+            const requirement = qualification?.coverageRequirements.find(item => item.key === "situation:prerequisite");
+            const availability = qualification && "prerequisiteRouteAvailability" in qualification
+              ? qualification.prerequisiteRouteAvailability : null;
+            if (qualification?.sourceStatus === "available" && requirement && !requirement.met &&
+                availability?.rosterCapacity === "additional_student_required") {
+              targetCount = rosterCount + 1;
+            }
+          }
+        }
         const result = await autoProvisionSandboxAccountsForTutor(
           tutorId,
           targetCount,
@@ -15940,8 +15958,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const { data: enrollment, error: enrollmentError } = await selectLatestParentEnrollment({
         parentId: userId,
-        primarySelect: "id, user_id, assigned_tutor_id, assigned_student_id, student_full_name, student_grade, parent_email",
-        fallbackSelect: "id, user_id, assigned_tutor_id, student_full_name, student_grade, parent_email",
+        primarySelect: "id, user_id, assigned_tutor_id, assigned_student_id, student_full_name, student_grade, parent_email, is_sandbox_account, current_step",
+        fallbackSelect: "id, user_id, assigned_tutor_id, student_full_name, student_grade, parent_email, is_sandbox_account, current_step",
       });
 
       if (enrollmentError || !enrollment?.assigned_tutor_id) {

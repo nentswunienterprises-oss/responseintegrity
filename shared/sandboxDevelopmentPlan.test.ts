@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible } from './sandboxDevelopmentPlan';
+import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference } from './sandboxDevelopmentPlan';
 import { resolveSandboxBehaviorProfile, SANDBOX_BEHAVIOR_PROFILE_IDS_V1, selectSandboxBehaviorProfileSeed } from './sandboxBehaviorProfiles';
 import { selectSandboxOutcome, evaluateSandboxCompletedSession, nextSandboxContinuityState, compareSandboxTurn, type SandboxOutcomeDefinition, type SandboxCompletedTurn } from './sandboxEnvironment';
 import { getDrillSchemaDefinition, getFieldDefinitionsForRep, getEvidenceSelectionIdentity, resolveEvidenceSelection } from './responseIntegrityDrillRegistry';
@@ -72,15 +72,28 @@ test('all six profiles reach each subsequent phase through the unchanged evaluat
  }
 });
 
-test('one synthetic learner can progress sequentially from Clarity through Time Pressure Stability',()=>{
- for(const profile of SANDBOX_BEHAVIOR_PROFILE_IDS_V1) {
+test('12 fresh six-profile rosters can progress sequentially through all four phases',()=>{
+ // Isolated engine regression with an accurate observer and public-contract
+ // scenes. This does not claim native browser or deployed-bank acceptance.
+ for(let account=0;account<12;account++) {
+ const seeds:string[]=[];
+ for(let learner=0;learner<6;learner++) {
+  const seed=selectSandboxBehaviorProfileSeed({baseSeed:`fresh-account-${account}-learner-${learner}`,
+   existingSeeds:seeds,preferredProfiles:sandboxPrerequisiteAllocationPreference({activeSeeds:seeds})});
+  seeds.push(seed);
+ }
+ assert.equal(new Set(seeds.map(resolveSandboxBehaviorProfile)).size,6);
+ assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:seeds,uninitializedStudents:0}),'established');
+ const initialSeeds=[...seeds];
+ for(const seed of seeds) {
+  const profile=resolveSandboxBehaviorProfile(seed);
   let tags=[marker],previous:any=null,sequence=0,session=0;
   let state:any={phase:'Clarity',stability:'Low',progressionAuthority:'building'};
   const phasesReached=new Set<TopicPhase>();
   for(let lesson=0;lesson<40 && state.progressionAuthority!=='transfer_maintenance';lesson++) {
    const phase=state.phase as TopicPhase;
    phasesReached.add(phase);
-   const run=runLesson({seed:seedFor(profile),phase,state,tags,previous,session:++session,sequence});
+   const run=runLesson({seed,phase,state,tags,previous,session:++session,sequence});
    ({tags,previous,sequence}=run);
    assert.equal(run.result.systemOutcomeMatched,true,`${profile} session ${session}`);
    assert.equal(run.result.canonicalRoute.route,'normal_training',`${profile} session ${session}`);
@@ -89,6 +102,8 @@ test('one synthetic learner can progress sequentially from Clarity through Time 
   assert.deepEqual([...phasesReached],phases);
   assert.equal(state.phase,'Time Pressure Stability',`${profile} must reach the final phase`);
   assert.equal(state.progressionAuthority,'transfer_maintenance',`${profile} must complete final-phase exit confirmation`);
+ }
+ assert.deepEqual(seeds,initialSeeds,'Progression must not reseed existing learners');
  }
 });
 
@@ -225,5 +240,61 @@ test('native Diagnosis establishes the missing profile phases through observed p
   }
   assert.equal(decision.complete,true,profile);
   assert.equal(decision.placementPhase,profile==='pressure_fragile'?'Time Pressure Stability':'Structured Execution',JSON.stringify(decision));
+ }
+});
+
+test('coverage targeting preserves consolidation and intermediate recovery',()=>{
+ const phase='Structured Execution',set=getDrillSchemaDefinition('training',phase).sets.find(s=>!s.modelingOnly)!;
+ const candidates=outcomesFor(phase,set.setId,1);
+ for(const profile of SANDBOX_BEHAVIOR_PROFILE_IDS_V1) {
+  const seed=seedFor(profile);
+  const tags=migrateSandboxDevelopmentTags({tags:[],topic:'test topic',phase,completedLessons:2});
+  for(const previous of ['supported','breakdown'] as const) {
+   const context={canonicalPhase:phase,canonicalStability:'High' as const,prescribedPhase:phase,
+    setId:set.setId,repNumber:1,sequenceNumber:1,behaviorModelVersion:2 as const,continuityTags:tags,
+    previousTrajectoryClass:previous,developmentTopicKey:'test topic',developmentRepIndex:0,
+    developmentCoverageTarget:'prerequisite' as const,developmentBankKey:'sandbox_stateful_environment',developmentBankVersion:4};
+   const selected=selectSandboxOutcome({seed,outcomes:candidates,context});
+   assert.equal(selected.trajectoryClass,previous==='breakdown'?'near_stable':'supported');
+   assert.equal(selected.key,selectSandboxOutcome({seed,outcomes:candidates,context:{...context,developmentCoverageTarget:undefined}}).key);
+  }
+ }
+});
+
+test('coverage targeting can prefer a distinct authored check within a scheduled challenge class',()=>{
+ const phase='Structured Execution',set=getDrillSchemaDefinition('training',phase).sets.find(s=>!s.modelingOnly)!;
+ const candidates=outcomesFor(phase,set.setId,1);
+ const breakdown=candidates.find(o=>o.trajectoryClass==='breakdown')!;
+ const seed=seedFor('fast_recovery');
+ const context={canonicalPhase:phase,canonicalStability:'Medium' as const,prescribedPhase:phase,
+  setId:set.setId,repNumber:1,sequenceNumber:1,behaviorModelVersion:2 as const,continuityTags:[marker],
+  developmentTopicKey:'test topic',developmentRepIndex:0,developmentCoverageTarget:'prerequisite' as const,
+  developmentBankKey:'sandbox_stateful_environment',developmentBankVersion:4};
+ assert.equal(selectSandboxOutcome({seed,outcomes:candidates,context}).key,breakdown.key);
+});
+
+
+test('new V4 allocation reserves missing authentic challenge capacity without changing existing learners',()=>{
+ const initial = SANDBOX_BEHAVIOR_PROFILE_IDS_V1.filter(id=>id!=='fast_recovery').map(seedFor);
+ const snapshot = [...initial];
+ assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:initial,uninitializedStudents:0}),'additional_student_required');
+ assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:initial,uninitializedStudents:1}),'uninitialized_student');
+ const preferred = sandboxPrerequisiteAllocationPreference({activeSeeds:initial,otherwisePreferred:['quietly_strong']});
+ const added = selectSandboxBehaviorProfileSeed({baseSeed:'fresh-capacity',existingSeeds:initial,preferredProfiles:preferred});
+ assert.equal(resolveSandboxBehaviorProfile(added),'fast_recovery');
+ assert.deepEqual(initial,snapshot);
+ assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:[...initial,added],uninitializedStudents:0}),'established');
+ assert.deepEqual(sandboxPrerequisiteAllocationPreference({activeSeeds:[...initial,added],otherwisePreferred:['quietly_strong']}),['quietly_strong']);
+});
+
+test('every new roster establishes challenge capacity on its first allocation and retains diversity',()=>{
+ for(let trial=0;trial<32;trial++){
+  const seeds:string[]=[];
+  for(let i=0;i<6;i++){
+   const seed=selectSandboxBehaviorProfileSeed({baseSeed:`roster-${trial}-${i}`,existingSeeds:seeds,preferredProfiles:sandboxPrerequisiteAllocationPreference({activeSeeds:seeds})});
+   seeds.push(seed);
+   assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:seeds,uninitializedStudents:0}),'established');
+  }
+  assert.equal(new Set(seeds.map(resolveSandboxBehaviorProfile)).size,6);
  }
 });

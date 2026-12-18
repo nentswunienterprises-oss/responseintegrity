@@ -157,3 +157,33 @@ export function sandboxDevelopmentDraw(value: string): number {
   hash ^= hash >>> 16;
   return ((hash >>> 0) + 0.5) / 0x100000000;
 }
+
+/**
+ * Roster capacity is not earned coverage and is never a forecast of the next
+ * rep. The only V1 profile with an authored developmental breakdown schedule
+ * outside Clarity is fast_recovery. Keep its identity private on the server.
+ * Existing students are never reseeded to repair a roster deficit.
+ */
+export type SandboxPrerequisiteRosterCapacity =
+  "established" | "uninitialized_student" | "additional_student_required" | "unavailable";
+
+export function sandboxPrerequisiteRosterCapacity(input: {
+  activeSeeds: readonly string[];
+  uninitializedStudents: number;
+}): Exclude<SandboxPrerequisiteRosterCapacity, "unavailable"> {
+  if (input.activeSeeds.some(seed => resolveSandboxBehaviorProfile(seed) === "fast_recovery")) {
+    return "established";
+  }
+  return input.uninitializedStudents > 0 ? "uninitialized_student" : "additional_student_required";
+}
+
+/** First allocation reserves the missing authentic challenge profile. This is
+ * independent of Specialist scoring and only applies before a seed is issued. */
+export function sandboxPrerequisiteAllocationPreference(input: {
+  activeSeeds: readonly string[];
+  otherwisePreferred?: readonly SandboxBehaviorProfileId[];
+}): readonly SandboxBehaviorProfileId[] | undefined {
+  return sandboxPrerequisiteRosterCapacity({ activeSeeds: input.activeSeeds, uninitializedStudents: 0 }) === "established"
+    ? input.otherwisePreferred
+    : ["fast_recovery"];
+}
