@@ -33,6 +33,7 @@ import { TrialProgressCard } from "@/components/trial/TrialProgressCard";
 import type { Student, TutorAssignment, Pod } from "@shared/schema";
 import type { BattleTestingTutorSummary, TutorTrainingMode } from "@shared/battleTesting";
 import type { TrialCaseOverview } from "@shared/trialCertification";
+import { SANDBOX_COVERAGE_ESCALATION_SESSIONS, SANDBOX_COVERAGE_TARGET_SESSIONS } from "@shared/sandboxQualificationPolicy";
 
 interface PodData {
   assignment: TutorAssignment & { pod: Pod };
@@ -65,6 +66,9 @@ interface TutorAlignmentSummaryData {
     qualification?: {
       policyVersion: number;
       developmentCoverageReady: boolean;
+      developmentCoverageCompletedSessions?: number;
+      developmentCoverageTargetSessions?: number;
+      developmentCoverageEscalationSessions?: number;
       qualificationReady: boolean;
       qualifyingSessions: number;
       requiredSessions: number;
@@ -97,7 +101,7 @@ interface TutorAlignmentSummaryData {
     currentStage: string;
     pathway: { status: string; timeline?: { label?: string; daysRemaining?: number | null } | null } | null;
     training?: { sandboxReady: boolean; summary?: Record<string, { complete: number; total: number }> };
-    sandbox?: { readiness?: { practicalsReady?: boolean; qualification?: { developmentCoverageReady?: boolean; qualificationReady?: boolean; qualifyingSessions?: number; requiredSessions?: number; phaseCounts?: Record<string, number>; phaseMinimums?: Record<string, number>; reason?: string; sourceStatus?: "available" | "unavailable" } }; latestAssessment?: { decision?: string } | null };
+      sandbox?: { readiness?: { practicalsReady?: boolean; qualification?: { developmentCoverageReady?: boolean; developmentCoverageCompletedSessions?: number; developmentCoverageTargetSessions?: number; developmentCoverageEscalationSessions?: number; qualificationReady?: boolean; qualifyingSessions?: number; requiredSessions?: number; phaseCounts?: Record<string, number>; phaseMinimums?: Record<string, number>; reason?: string; sourceStatus?: "available" | "unavailable" } }; latestAssessment?: { decision?: string } | null };
     trial?: { status?: string; gate?: { reviewable?: boolean } } | null;
   } | null;
 }
@@ -752,7 +756,36 @@ export default function TutorPod() {
                 ) : (
                   <p className="mt-2 text-sm">All development-coverage requirements are established.</p>
                 )}
-                <p className="mt-3 text-xs text-muted-foreground">This tracks validated opportunities, not session count; one valid opportunity can satisfy more than one requirement.</p>
+                {typeof sandboxQualification.developmentCoverageCompletedSessions === "number" ? (
+                  <div className="mt-3 rounded-lg border bg-muted/20 px-3 py-2" data-testid="sandbox-coverage-session-target" role="status">
+                    <p className="text-sm font-medium">
+                      {sandboxQualification.developmentCoverageCompletedSessions} completed Sandbox sessions · aim for {sandboxQualification.developmentCoverageTargetSessions || SANDBOX_COVERAGE_TARGET_SESSIONS}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      The {sandboxQualification.developmentCoverageEscalationSessions || SANDBOX_COVERAGE_ESCALATION_SESSIONS}-session ceiling is a route-review trigger, not an evidence shortcut. Only distinct, valid opportunities complete coverage.
+                    </p>
+                  </div>
+                ) : null}
+                {outstandingCoverage.length > 0 &&
+                (sandboxQualification.developmentCoverageCompletedSessions || 0) >=
+                  (sandboxQualification.developmentCoverageEscalationSessions || SANDBOX_COVERAGE_ESCALATION_SESSIONS) ? (
+                  <Alert className="mt-3" variant="destructive" data-testid="sandbox-coverage-escalation-due">
+                    <AlertDescription>
+                      Coverage is still incomplete at the 16-session review point. Pause generic repeat sessions and ask your Territory Director to review the remaining slots and eligible authored routes. Continue Sandbox only through a documented route correction; preserve all evidence and do not force a student response.
+                      <span className="mt-1 block">Still needed: {outstandingCoverage.map((item) => `${item.label} (${item.distinctCorrect}/${item.required})`).join("; ")}.</span>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                {outstandingCoverage.length > 0 &&
+                (sandboxQualification.developmentCoverageCompletedSessions || 0) >= SANDBOX_COVERAGE_TARGET_SESSIONS &&
+                (sandboxQualification.developmentCoverageCompletedSessions || 0) < SANDBOX_COVERAGE_ESCALATION_SESSIONS ? (
+                  <Alert className="mt-3">
+                    <AlertDescription>
+                      The 14-session planning aim has been reached. Follow the exact unmet slots and eligible routes shown here; if coverage is still incomplete at session 16, request Territory Director route review.
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                <p className="mt-3 text-xs text-muted-foreground">This tracks validated opportunities, not session count; one valid opportunity can satisfy more than one requirement. Session count is shown separately as a planning and escalation signal.</p>
               </div>
             ) : null}
 
