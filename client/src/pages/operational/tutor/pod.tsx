@@ -247,7 +247,7 @@ export default function TutorPod() {
   const { data: podTeamData, isLoading: podTeamLoading } = useQuery<PodTeamData>({
     queryKey: ["/api/tutor/pod-team"],
     queryFn: async () => {
-      const raw = await authorizedGetJson<any>("/api/tutor/pod-team");
+      const raw = await authorizedGetJson("/api/tutor/pod-team");
       const members = Array.isArray(raw?.members)
         ? raw.members
             .map((member: any) => ({
