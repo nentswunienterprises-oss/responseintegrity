@@ -35,7 +35,7 @@ import {
   type TrainingInterventionEvent,
   type TrainingPrerequisiteSentinelResult,
 } from "@shared/trainingEvidenceCapture";
-import { evaluateSandboxQualification, SANDBOX_QUALIFICATION_V1, sandboxTrainingOpportunityKey } from "@shared/sandboxQualificationPolicy";
+import { evaluateSandboxQualification, SANDBOX_QUALIFICATION_V1, SANDBOX_COVERAGE_TARGET_SESSIONS, SANDBOX_COVERAGE_ESCALATION_SESSIONS, sandboxTrainingOpportunityKey } from "@shared/sandboxQualificationPolicy";
 import { loadSandboxQualificationEvidence } from "./sandboxQualificationEvidence";
 import {
   compareSandboxTurn,
@@ -1603,6 +1603,9 @@ async function readinessFor(input: {
       approved: qualification.approved,
       activated: qualification.activated,
       developmentCoverageReady: qualification.developmentCoverageReady,
+      developmentCoverageCompletedSessions: exposure.completedSessions,
+      developmentCoverageTargetSessions: SANDBOX_COVERAGE_TARGET_SESSIONS,
+      developmentCoverageEscalationSessions: SANDBOX_COVERAGE_ESCALATION_SESSIONS,
       qualificationReady: qualification.qualificationReady,
       qualifyingSessions: qualification.qualifyingSessions,
       requiredSessions: qualification.requiredSessions,
