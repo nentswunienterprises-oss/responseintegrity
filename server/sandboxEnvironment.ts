@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1, hasSandboxDevelopmentPlan, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, hasSandboxDevelopmentPlan, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
 import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
@@ -1694,11 +1694,19 @@ export async function getSandboxCapabilityReadiness(input: {
     missingTimerStudents: number;
     rosterCapacity: SandboxPrerequisiteRosterCapacity;
   } = { status: "unavailable", bookedTrainingStudents: 0, eligiblePhaseStudents: 0, missingTimerStudents: 0, rosterCapacity: "unavailable" };
+  let recoveryRouteAvailability: {
+    status: "available" | "unavailable";
+    bookedTrainingStudents: number;
+    eligibleRecoveryStudents: number;
+    lessonsUntilNextAuthoredRoute: number | null;
+  } = { status: "unavailable", bookedTrainingStudents: 0, eligibleRecoveryStudents: 0, lessonsUntilNextAuthoredRoute: null };
   if (readiness.qualification.sourceStatus === "available") {
     try {
       const result = await pool.query(
-        `SELECT t.student_id, t.specialist_phase, t.active_topic_key, t.specialist_route
+        `SELECT t.student_id, t.specialist_phase, t.active_topic_key, t.specialist_route,
+                truth.trajectory_seed, truth.behavior_model_version, truth.continuity_tags
            FROM public.specialist_sandbox_trajectories t
+           JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id = t.id
            JOIN public.students s ON s.id = t.student_id AND s.tutor_id = t.tutor_id
            JOIN public.parent_enrollments pe ON pe.id = s.parent_enrollment_id AND pe.is_sandbox_account = true
           WHERE t.tutor_assignment_id = $1 AND t.tutor_id = $2
@@ -1709,6 +1717,8 @@ export async function getSandboxCapabilityReadiness(input: {
         [input.tutorAssignmentId, input.tutorId, bank.bankKey, bank.bankVersion],
       );
       let eligiblePhaseStudents = 0, missingTimerStudents = 0;
+      let eligibleRecoveryStudents = 0;
+      const recoveryDistances: number[] = [];
       for (const row of result.rows) {
         if (row.specialist_route !== "normal_training" || !row.active_topic_key) continue;
         if (row.specialist_phase === "Structured Execution") {
@@ -1720,17 +1730,33 @@ export async function getSandboxCapabilityReadiness(input: {
           if (timer) eligiblePhaseStudents++;
           else missingTimerStudents++;
         }
+        const tags = Array.isArray(row.continuity_tags) ? row.continuity_tags.map(String) : [];
+        if (Number(row.behavior_model_version) !== 2 || !hasSandboxDevelopmentPlan(tags) || !row.trajectory_seed) continue;
+        const phase = String(row.specialist_phase) as TopicPhase;
+        const completedLessons = sandboxDevelopmentLessons(tags, sandboxTopicKey(String(row.active_topic_key)), phase);
+        if (sandboxDevelopmentRecoveryLesson({ seed: String(row.trajectory_seed), completedLessons })) {
+          eligibleRecoveryStudents++;
+          recoveryDistances.push(0);
+        } else if (resolveSandboxBehaviorProfile(String(row.trajectory_seed)) === "fast_recovery") {
+          recoveryDistances.push(6 - (completedLessons % 6));
+        }
       }
       const rosterCapacity = await getSandboxPrerequisiteRosterCapacity({
         ...input, bankKey: bank.bankKey, bankVersion: bank.bankVersion,
       });
       prerequisiteRouteAvailability = { status: "available", bookedTrainingStudents: result.rows.length,
         eligiblePhaseStudents, missingTimerStudents, rosterCapacity };
+      recoveryRouteAvailability = {
+        status: "available",
+        bookedTrainingStudents: result.rows.length,
+        eligibleRecoveryStudents,
+        lessonsUntilNextAuthoredRoute: recoveryDistances.length ? Math.min(...recoveryDistances) : null,
+      };
     } catch (error) {
       console.warn("Sandbox prerequisite route availability could not be read", error);
     }
   }
-  return { ...readiness, qualification: { ...readiness.qualification, prerequisiteRouteAvailability } };
+  return { ...readiness, qualification: { ...readiness.qualification, prerequisiteRouteAvailability, recoveryRouteAvailability } };
 }
 
 async function loadRepOutcomes(input: {
@@ -1949,15 +1975,36 @@ async function planNextRep(input: {
     const prerequisiteRequirement = qualification?.coverageRequirements
       .find((requirement: { key: string; met: boolean }) =>
         requirement.key === "situation:prerequisite");
-    const targetPrerequisiteOpportunity = hasSandboxDevelopmentPlan(input.bundle.truth.continuity_tags) &&
+    const recoveryRequirement = qualification?.coverageRequirements
+      .find((requirement: { key: string; met: boolean }) =>
+        requirement.key === "situation:recovery");
+    const developmentPlanEligible = hasSandboxDevelopmentPlan(input.bundle.truth.continuity_tags) &&
       isSandboxDevelopmentPlanEligible({
         bankKey: input.bank.bankKey,
         bankVersion: input.bank.bankVersion,
         behaviorModelVersion: input.bundle.truth.behavior_model_version,
-      }) &&
+      });
+    const targetPrerequisiteOpportunity = developmentPlanEligible &&
       phase !== "Clarity" &&
       qualification?.sourceStatus === "available" &&
       prerequisiteRequirement != null && !prerequisiteRequirement.met;
+    const developmentTopicKey = sandboxTopicKey(input.bundle.trajectory.active_topic_key);
+    const completedDevelopmentLessons = sandboxDevelopmentLessons(
+      input.bundle.truth.continuity_tags,
+      developmentTopicKey,
+      phase,
+    );
+    // Route only to a V2 fast-recovery lesson already scheduled by the
+    // versioned curriculum. This changes neither the selected response class
+    // nor the evidence rules; it never creates a breakdown to fill a counter.
+    const targetRecoveryOpportunity = developmentPlanEligible &&
+      !targetPrerequisiteOpportunity &&
+      qualification?.sourceStatus === "available" &&
+      recoveryRequirement != null && !recoveryRequirement.met &&
+      sandboxDevelopmentRecoveryLesson({
+        seed: input.bundle.truth.trajectory_seed,
+        completedLessons: completedDevelopmentLessons,
+      });
     let seenPrerequisiteOpportunityKeys: string[] = [];
     if (targetPrerequisiteOpportunity) {
       const seen = await db.query(
@@ -1989,11 +2036,13 @@ async function planNextRep(input: {
         previousTrajectoryClass: input.bundle.truth.previous_trajectory_class,
         behaviorModelVersion: input.bundle.truth.behavior_model_version,
         continuityTags: input.bundle.truth.continuity_tags,
-        developmentCoverageTarget: targetPrerequisiteOpportunity ? "prerequisite" : undefined,
+        developmentCoverageTarget: targetPrerequisiteOpportunity
+          ? "prerequisite"
+          : targetRecoveryOpportunity ? "recovery" : undefined,
         developmentBankKey: input.bank.bankKey,
         developmentBankVersion: input.bank.bankVersion,
         seenPrerequisiteOpportunityKeys,
-        developmentTopicKey: sandboxTopicKey(input.bundle.trajectory.active_topic_key),
+        developmentTopicKey,
         developmentRepIndex: completedInSession,
         earliestUnsupportedCapability:
           readiness.policyAvailable ? readiness.earliestUnsupportedCapability : null,

@@ -79,6 +79,14 @@ interface TutorAlignmentSummaryData {
         completedOpportunities: number;
         requiredOpportunities: number;
       }>;
+      coverageRequirements?: Array<{
+        key: string;
+        label: string;
+        required: number;
+        distinctCorrect: number;
+        encountered: number;
+        met: boolean;
+      }>;
       sourceStatus?: "available" | "unavailable";
       sourceGaps?: string[];
     };
@@ -591,6 +599,12 @@ export default function TutorPod() {
   );
   const sandboxTrainingActive = specialistOperationalMode === "sandbox";
   const sandboxQualification = effectiveSandboxProgress?.qualification || null;
+  const coverageRequirements = sandboxQualification?.coverageRequirements || [];
+  const coverageSlotsRequired = coverageRequirements.reduce((sum, item) => sum + item.required, 0);
+  const coverageSlotsComplete = coverageRequirements.reduce(
+    (sum, item) => sum + Math.min(item.distinctCorrect, item.required), 0,
+  );
+  const outstandingCoverage = coverageRequirements.filter((item) => !item.met);
 
   return (
     <DashboardLayout>
@@ -711,6 +725,36 @@ export default function TutorPod() {
                 {formatDevelopmentNextAction(standingSummary?.developmentPathway?.currentStage, standingSummary?.developmentPathway)}
               </p>
             </div>
+
+            {sandboxTrainingActive && sandboxQualification?.sourceStatus === "available" && coverageRequirements.length ? (
+              <div className="rounded-xl border border-primary/20 bg-background p-4 sm:p-5" role="status" data-testid="sandbox-coverage-progress">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Sandbox development coverage</p>
+                    <p className="mt-1 text-sm font-semibold">{coverageSlotsComplete}/{coverageSlotsRequired} required evidence slots established</p>
+                  </div>
+                  <Button asChild variant="outline" size="sm">
+                    <Link to="/responseconditioningsystem#inspect-coverage">Inspect coverage and next steps</Link>
+                  </Button>
+                </div>
+                {outstandingCoverage.length ? (
+                  <ul className="mt-3 space-y-2 text-sm">
+                    {outstandingCoverage.map((item) => (
+                      <li key={item.key} className="rounded-lg border bg-muted/20 px-3 py-2">
+                        <span className="font-medium">Still needed: {item.label}</span>
+                        <span className="ml-2 text-muted-foreground">{item.distinctCorrect}/{item.required} distinct valid opportunities</span>
+                        {item.encountered > item.distinctCorrect ? (
+                          <span className="ml-2 text-muted-foreground">({item.encountered} encountered)</span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-sm">All development-coverage requirements are established.</p>
+                )}
+                <p className="mt-3 text-xs text-muted-foreground">This tracks validated opportunities, not session count; one valid opportunity can satisfy more than one requirement.</p>
+              </div>
+            ) : null}
 
             {sandboxTrainingActive ? (
               <section className="rounded-xl border border-primary/20 bg-background p-4 sm:p-5" aria-label="Sandbox development sequence">

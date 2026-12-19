@@ -42,6 +42,24 @@ export function sandboxProfileDifficultyPhase(profile: SandboxBehaviorProfileId)
   return null;
 }
 
+const isChallengeLesson = (completedLessons: number) => completedLessons === 0 ||
+  (completedLessons >= 6 && completedLessons % 6 === 0);
+
+/**
+ * The V2 fast-recovery profile already has a versioned, natural challenge arc
+ * at the start of a phase and every sixth completed lesson: breakdown, an
+ * intermediate response, then supported execution. Coverage may route a
+ * Specialist to this existing arc, but may not create or force one elsewhere.
+ */
+export function sandboxDevelopmentRecoveryLesson(input: {
+  seed: string;
+  completedLessons: number;
+}): boolean {
+  return resolveSandboxBehaviorProfile(input.seed) === "fast_recovery" &&
+    Number.isSafeInteger(input.completedLessons) && input.completedLessons >= 0 &&
+    isChallengeLesson(input.completedLessons);
+}
+
 const lessonPrefix = (topic: string, phase: TopicPhase) =>
   `sandbox-development-lessons:${encodeURIComponent(topic.trim().toLowerCase())}:${phase}:`;
 
@@ -116,8 +134,7 @@ export function sandboxDevelopmentClass(input: {
   previous?: SandboxTrajectoryClass | null;
 }): SandboxTrajectoryClass {
   const profile = resolveSandboxBehaviorProfile(input.seed);
-  const challengeLesson = input.completedLessons === 0 ||
-    (input.completedLessons >= 6 && input.completedLessons % 6 === 0);
+  const challengeLesson = isChallengeLesson(input.completedLessons);
   let desired: SandboxTrajectoryClass = "supported";
   if (challengeLesson) {
     if (sandboxProfileDifficultyPhase(profile) === input.phase && input.repIndex < 2) desired = "conditional";
