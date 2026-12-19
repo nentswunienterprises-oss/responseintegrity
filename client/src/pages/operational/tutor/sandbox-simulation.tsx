@@ -35,6 +35,7 @@ import {
 } from "@/components/tutor/TrainingLiveDeliveryUi";
 import { ResponseSnapshotCard } from "@/components/tutor/ResponseSnapshotCard";
 import type { ResponseSnapshotV1 } from "@shared/responseSnapshot";
+import { SANDBOX_COVERAGE_ESCALATION_SESSIONS, SANDBOX_COVERAGE_TARGET_SESSIONS } from "@shared/sandboxQualificationPolicy";
 import { sandboxRequiresPrerequisiteSentinel } from "@shared/sandboxPrerequisiteProbe";
 import { sandboxTargetedRediagnosisCopy } from "@shared/sandboxCompletionDirection";
 import { displayTopicStability, topicStabilityConfirmationLabel } from "@shared/topicStabilityPresentation";
@@ -114,6 +115,9 @@ type Readiness = {
     policyVersion: number;
     activated: boolean;
     developmentCoverageReady: boolean;
+    developmentCoverageCompletedSessions?: number;
+    developmentCoverageTargetSessions?: number;
+    developmentCoverageEscalationSessions?: number;
     qualificationReady: boolean;
     qualifyingSessions: number;
     requiredSessions: number;
@@ -1656,6 +1660,25 @@ export default function SpecialistSandboxSimulation({
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
+              {!readiness.qualification.developmentCoverageReady &&
+              typeof readiness.qualification.developmentCoverageCompletedSessions === "number" ? (
+                <div className="rounded-lg border bg-muted/20 p-3" role="status" data-testid="sandbox-runner-coverage-session-target">
+                  <p className="text-sm font-semibold">
+                    Development coverage: {readiness.qualification.developmentCoverageCompletedSessions} completed sessions · aim {readiness.qualification.developmentCoverageTargetSessions || SANDBOX_COVERAGE_TARGET_SESSIONS} · route review at {readiness.qualification.developmentCoverageEscalationSessions || SANDBOX_COVERAGE_ESCALATION_SESSIONS}
+                  </p>
+                  {readiness.qualification.developmentCoverageCompletedSessions >= (readiness.qualification.developmentCoverageEscalationSessions || SANDBOX_COVERAGE_ESCALATION_SESSIONS) ? (
+                    <Alert className="mt-2" variant="destructive">
+                      <AlertDescription>
+                        Coverage remains incomplete at the 16-session review point. Pause generic repeats and ask your Territory Director to review the unmet slots and authored routes. Continue only through a documented route correction; preserve evidence and record the student's actual response.
+                      </AlertDescription>
+                    </Alert>
+                  ) : readiness.qualification.developmentCoverageCompletedSessions >= (readiness.qualification.developmentCoverageTargetSessions || SANDBOX_COVERAGE_TARGET_SESSIONS) ? (
+                    <p className="mt-1 text-xs text-muted-foreground">The planning aim has been reached. Follow the eligible authored route for each unmet slot; request a Territory Director review if coverage remains incomplete at the review point.</p>
+                  ) : (
+                    <p className="mt-1 text-xs text-muted-foreground">This is a planning signal, not a progress credit. Only distinct valid evidence completes a coverage slot.</p>
+                  )}
+                </div>
+              ) : null}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 p-3">
                 <div>
                   <p className="text-sm font-semibold">
