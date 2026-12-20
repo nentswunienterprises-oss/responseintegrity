@@ -42,6 +42,24 @@ export function sandboxProfileDifficultyPhase(profile: SandboxBehaviorProfileId)
   return null;
 }
 
+const isChallengeLesson = (completedLessons: number) => completedLessons === 0 ||
+  (completedLessons >= 6 && completedLessons % 6 === 0);
+
+/**
+ * The V2 fast-recovery profile already has a versioned, natural challenge arc
+ * at the start of a phase and every sixth completed lesson: breakdown, an
+ * intermediate response, then supported execution. Coverage may route a
+ * Specialist to this existing arc, but may not create or force one elsewhere.
+ */
+export function sandboxDevelopmentRecoveryLesson(input: {
+  seed: string;
+  completedLessons: number;
+}): boolean {
+  return resolveSandboxBehaviorProfile(input.seed) === "fast_recovery" &&
+    Number.isSafeInteger(input.completedLessons) && input.completedLessons >= 0 &&
+    isChallengeLesson(input.completedLessons);
+}
+
 const lessonPrefix = (topic: string, phase: TopicPhase) =>
   `sandbox-development-lessons:${encodeURIComponent(topic.trim().toLowerCase())}:${phase}:`;
 
@@ -116,8 +134,7 @@ export function sandboxDevelopmentClass(input: {
   previous?: SandboxTrajectoryClass | null;
 }): SandboxTrajectoryClass {
   const profile = resolveSandboxBehaviorProfile(input.seed);
-  const challengeLesson = input.completedLessons === 0 ||
-    (input.completedLessons >= 6 && input.completedLessons % 6 === 0);
+  const challengeLesson = isChallengeLesson(input.completedLessons);
   let desired: SandboxTrajectoryClass = "supported";
   if (challengeLesson) {
     if (sandboxProfileDifficultyPhase(profile) === input.phase && input.repIndex < 2) desired = "conditional";
@@ -156,4 +173,34 @@ export function sandboxDevelopmentDraw(value: string): number {
   hash ^= hash >>> 13; hash = Math.imul(hash, 0xc2b2ae35);
   hash ^= hash >>> 16;
   return ((hash >>> 0) + 0.5) / 0x100000000;
+}
+
+/**
+ * Roster capacity is not earned coverage and is never a forecast of the next
+ * rep. The only V1 profile with an authored developmental breakdown schedule
+ * outside Clarity is fast_recovery. Keep its identity private on the server.
+ * Existing students are never reseeded to repair a roster deficit.
+ */
+export type SandboxPrerequisiteRosterCapacity =
+  "established" | "uninitialized_student" | "additional_student_required" | "unavailable";
+
+export function sandboxPrerequisiteRosterCapacity(input: {
+  activeSeeds: readonly string[];
+  uninitializedStudents: number;
+}): Exclude<SandboxPrerequisiteRosterCapacity, "unavailable"> {
+  if (input.activeSeeds.some(seed => resolveSandboxBehaviorProfile(seed) === "fast_recovery")) {
+    return "established";
+  }
+  return input.uninitializedStudents > 0 ? "uninitialized_student" : "additional_student_required";
+}
+
+/** First allocation reserves the missing authentic challenge profile. This is
+ * independent of Specialist scoring and only applies before a seed is issued. */
+export function sandboxPrerequisiteAllocationPreference(input: {
+  activeSeeds: readonly string[];
+  otherwisePreferred?: readonly SandboxBehaviorProfileId[];
+}): readonly SandboxBehaviorProfileId[] | undefined {
+  return sandboxPrerequisiteRosterCapacity({ activeSeeds: input.activeSeeds, uninitializedStudents: 0 }) === "established"
+    ? input.otherwisePreferred
+    : ["fast_recovery"];
 }

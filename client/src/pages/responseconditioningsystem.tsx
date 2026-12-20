@@ -191,6 +191,19 @@ type SpecialistDevelopmentPathway = {
         qualificationReady?: boolean;
         sourceStatus?: "available" | "unavailable";
         sourceGaps?: string[];
+        prerequisiteRouteAvailability?: {
+          status: "available" | "unavailable";
+          bookedTrainingStudents: number;
+          eligiblePhaseStudents: number;
+          missingTimerStudents: number;
+          rosterCapacity?: "established" | "uninitialized_student" | "additional_student_required" | "unavailable";
+        };
+        recoveryRouteAvailability?: {
+          status: "available" | "unavailable";
+          bookedTrainingStudents: number;
+          eligibleRecoveryStudents: number;
+          lessonsUntilNextAuthoredRoute: number | null;
+        };
         coverageRequirements?: SandboxCoverageRequirement[];
         coverageCategories?: Array<{
           key: string;
@@ -622,6 +635,8 @@ export default function ResponseConditioningSystem() {
                       <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                         {requirements.map((requirement) => {
                           const guidance = getSandboxCoverageGuidance(requirement.key, requirement.category, requirement.label);
+                          const routeAvailability = requirement.key === "situation:prerequisite" && !requirement.met ? sandboxQualification?.prerequisiteRouteAvailability : undefined;
+                          const recoveryRouteAvailability = requirement.key === "situation:recovery" && !requirement.met ? sandboxQualification?.recoveryRouteAvailability : undefined;
                           return (
                             <div key={requirement.key} className="rounded-lg border bg-background p-3">
                               <div className="flex items-start justify-between gap-2">
@@ -637,6 +652,41 @@ export default function ResponseConditioningSystem() {
                                 {requirement.encountered} encountered · {requirement.distinctCorrect} valid and distinct
                               </p>
                               <div className="mt-3 space-y-2 border-t pt-2 text-xs">
+                                {routeAvailability ? (
+                                  <div role="status" className="space-y-1">
+                                  {routeAvailability.rosterCapacity === "uninitialized_student" ? (
+                                    <p><span className="font-semibold">Roster capacity:</span> Start an assigned synthetic student whose development has not begun, through the normal onboarding and Diagnosis flow. Do not change existing student states.</p>
+                                  ) : routeAvailability.rosterCapacity === "additional_student_required" ? (
+                                    <p><span className="font-semibold">Roster capacity:</span> Your current students do not provide the required developmental diversity. Ask your Territory Director to request one fresh Sandbox account from the COO. Continue your existing students normally.</p>
+                                  ) : routeAvailability.rosterCapacity === "unavailable" ? (
+                                    <p><span className="font-semibold">Roster capacity:</span> Unable to verify capacity. Ask your Territory Director to investigate.</p>
+                                  ) : null}
+                                  <p><span className="font-semibold">Training route availability:</span>{" "}
+                                    {routeAvailability.status === "unavailable"
+                                      ? "Unable to verify current routes. Ask your Territory Director to investigate."
+                                      : routeAvailability.eligiblePhaseStudents > 0
+                                        ? `${routeAvailability.eligiblePhaseStudents} booked student(s) in eligible phases. Continue their prescribed lessons; a check is not guaranteed in any particular lesson.`
+                                        : routeAvailability.missingTimerStudents > 0
+                                          ? "No booked student currently meets the phase and timer requirements. Follow the prescribed baseline route; do not force a timed session."
+                                          : "No booked student currently has an eligible Training phase. Continue the assigned developmental routes and ask your Territory Director to review the gap if it persists."}
+                                  </p>
+                                </div>
+                                ) : null}
+                                {recoveryRouteAvailability ? (
+                                  <div role="status" className="space-y-1">
+                                    <p><span className="font-semibold">Recovery route availability:</span>{" "}
+                                      {recoveryRouteAvailability.status === "unavailable"
+                                        ? "Unable to verify assigned routes. This is a system blocker; ask your Territory Director to investigate."
+                                        : recoveryRouteAvailability.eligibleRecoveryStudents > 0
+                                          ? `${recoveryRouteAvailability.eligibleRecoveryStudents} booked student(s) have an eligible authored Recovery lesson. Follow that student's normal assigned lesson; evidence still counts only after valid completion.`
+                                          : recoveryRouteAvailability.lessonsUntilNextAuthoredRoute != null
+                                            ? `No route is eligible in the current lesson. The nearest booked authored route is scheduled after ${recoveryRouteAvailability.lessonsUntilNextAuthoredRoute} completed lesson(s); continue that student's assigned lessons and do not induce a breakdown.`
+                                            : recoveryRouteAvailability.bookedTrainingStudents === 0
+                                              ? "No active booked Training route is available. Ask your Territory Director to review assignment and booking availability; do not repeat an unrelated session."
+                                              : "No currently booked student has an authored Recovery route. Ask your Territory Director to review route allocation; do not induce a breakdown or repeat generic sessions."}
+                                    </p>
+                                  </div>
+                                ) : null}
                                 <p><span className="font-semibold">What to do:</span> {guidance.whatToDo}</p>
                                 <p className="text-muted-foreground"><span className="font-semibold text-foreground">What counts:</span> {guidance.whatCounts}</p>
                               </div>

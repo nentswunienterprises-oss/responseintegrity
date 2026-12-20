@@ -1058,7 +1058,7 @@ test("all four Training phases evaluate V4 rep-specific Sandbox observations wit
 
 
 test("V2 renders 231 credible outcomes and excludes all invented not-observed encounters while V1 is unchanged", () => {
-  assert.equal(SANDBOX_BEHAVIOR_NARRATIVE_VERSION, 5);
+  assert.equal(SANDBOX_BEHAVIOR_NARRATIVE_VERSION, 6);
   const seen = new Map<string, string>();
   const counts: Record<string, number> = {};
   for (const trainingPhase of [
@@ -1173,6 +1173,39 @@ test("V2 renders 231 credible outcomes and excludes all invented not-observed en
     phase:"Clarity",setId:"clarity.identification",
     outcomeKey:"clarity.identification.rep_1.pattern_7",repNumber:1,
   }),null,"V2 may not author a missing-observation incident");
+});
+
+test("V2 TPS describes every independently scored help-seeking response without changing truth", () => {
+  const phase = "Time Pressure Stability" as const;
+  const setId = "time_pressure.structure_under_timer";
+  const sourceSet = getDrillSchemaDefinitionByVersion("training", phase, 1)!.sets.find(s => s.setId === setId)!;
+  const descriptions = {
+    none: "worked without asking for reassurance, the next step, or help",
+    isolated: "made one brief request for reassurance or help",
+    repeated: "repeatedly asked for correctness confirmation",
+    not_observed: "did not make rescue-seeking meaningfully observable",
+    confounded: "prevented clean interpretation of rescue-seeking",
+  } as const;
+  for (const [rescue, description] of Object.entries(descriptions)) {
+    const original: SandboxOutcomeDefinition = {
+      key: `${setId}.rep_1.pattern_5`, version: 1, phase, setId, repNumber: 1,
+      studentBehavior: "Historical behavior remains immutable.", trajectoryClass: "breakdown", weight: 1,
+      canonicalInheritedRescueSignal: rescue as keyof typeof descriptions,
+      canonicalObservations: Object.fromEntries(sourceSet.fields.map(field => [field.fieldKey, {
+        optionId: `${getRepPurposeId(sourceSet,0)}.${field.dimensionId}.option_1`,
+        evidenceStatus: "observed" as const,
+      }])),
+    };
+    const before = structuredClone(original);
+    const projected = projectSandboxOutcomeToCurrentTrainingContract(original, 1, 2);
+    assert.ok(projected.studentBehavior.includes(description), rescue + " is scored but not observable");
+    assert.ok(projected.studentBehavior.includes("panicked or rushed uncontrollably"),
+      "Panic pacing must be distinguishable from uneven pacing with retained activity");
+    assert.equal(projected.canonicalInheritedRescueSignal, rescue);
+    assert.deepEqual(original, before, "Rendering may not change authored truth or history");
+    assert.ok(!projectSandboxOutcomeToCurrentTrainingContract(original, 1, 1).studentBehavior
+      .includes("Help-seeking during the timed attempt:"), "Historical V1 rendering stays unchanged");
+  }
 });
 
 test("V2 does not grade an unrequested prerequisite check after conditional execution", () => {
@@ -1344,4 +1377,127 @@ test("Only V1 fictional incidents are retired for newly authored reps", () => {
   assert.equal(isAuthoredSandboxOutcomeEligible({
     ...base, behaviorModelVersion: 2,
   }), true, "Ordinary V2 observations are unchanged.");
+});
+
+
+test("projected V4 challenge positions expose distinct prerequisite checks without changing consolidation", () => {
+  const seed = selectSandboxBehaviorProfileSeed({
+    baseSeed: "projected-reachability", existingSeeds: [], preferredProfiles: ["fast_recovery"],
+  });
+  for (const phase of ["Structured Execution", "Controlled Discomfort", "Time Pressure Stability"] as const) {
+    const source = getDrillSchemaDefinitionByVersion("training", phase, 1)!;
+    const current = getDrillSchemaDefinition("training", phase);
+    const encountered = new Set<string>();
+    let repIndex = 0;
+    let previous: SandboxOutcomeDefinition["trajectoryClass"] | undefined;
+    for (const set of current.sets.filter(set => !set.modelingOnly)) {
+      const oldSet = source.sets.find(item => item.setId === set.setId)!;
+      for (let rep = 1; rep <= set.reps; rep++, repIndex++) {
+        const outcomes = Array.from({ length: 6 }, (_, index) => {
+          const pattern = index + 1;
+          return projectSandboxOutcomeToCurrentTrainingContract({
+            key: set.setId + ".rep_" + rep + ".pattern_" + pattern,
+            version: 1, phase, setId: set.setId, repNumber: rep,
+            studentBehavior: "Synthetic historical fixture.", trajectoryClass: "supported", weight: 1,
+            canonicalPrerequisiteSentinel: "held",
+            canonicalObservations: Object.fromEntries(oldSet.fields.map(baseField => {
+              const field = getFieldDefinitionForRep(oldSet, rep - 1, baseField.fieldKey) || baseField;
+              return [field.fieldKey, { optionId: getRepPurposeId(oldSet, rep - 1) + "." + field.dimensionId + ".option_1" }];
+            })),
+          }, 1, 2);
+        });
+        const context = {
+          canonicalPhase: phase, canonicalStability: "Medium" as const, prescribedPhase: phase,
+          setId: set.setId, repNumber: rep, sequenceNumber: repIndex + 1,
+          previousTrajectoryClass: previous, behaviorModelVersion: 2 as const,
+          continuityTags: ["sandbox-development-plan:v1"],
+          developmentTopicKey: "fractions", developmentRepIndex: repIndex,
+          developmentBankKey: "sandbox_stateful_environment", developmentBankVersion: 4,
+          developmentCoverageTarget: "prerequisite" as const,
+        };
+        const selected = selectSandboxOutcome({ seed, outcomes, context });
+        assert.equal(selected.trajectoryClass,
+          selectSandboxOutcome({ seed, outcomes, context: { ...context, developmentCoverageTarget: undefined } }).trajectoryClass);
+        if (selected.canonicalPrerequisiteSentinel) {
+          assert.equal(compareSandboxTurn({
+            sequenceNumber: repIndex + 1, sessionNumber: 1, phase, setId: set.setId, repNumber: rep,
+            outcome: selected, specialistObservations: selected.canonicalObservations,
+            actualInterventionEvent: "none", recordedInterventionEvent: "none", conditionConformed: true,
+            specialistPrerequisiteSentinel: selected.canonicalPrerequisiteSentinel,
+          }).evidenceExact, true);
+          encountered.add(selected.key);
+        }
+        previous = selected.trajectoryClass;
+      }
+    }
+    assert.ok(encountered.size >= 1, phase + " has no reachable projected prerequisite check during an authored challenge lesson");
+  }
+});
+
+test("Recovery coverage target can use only the preplanned fast-recovery sequence", () => {
+  const seed = selectSandboxBehaviorProfileSeed({
+    baseSeed: "coverage-recovery-target",
+    existingSeeds: [],
+    preferredProfiles: ["fast_recovery"],
+  });
+  const classes: SandboxOutcomeDefinition["trajectoryClass"][] = [
+    "breakdown", "conditional", "near_stable", "supported",
+  ];
+  let previous: SandboxOutcomeDefinition["trajectoryClass"] | undefined;
+  const selected = [0, 1, 2].map((developmentRepIndex) => {
+    const outcomes = classes.map((trajectoryClass) => outcomeFor({
+      setId: "clarity.identification",
+      repNumber: 1,
+      key: `coverage_recovery_${developmentRepIndex}_${trajectoryClass}`,
+      trajectoryClass,
+    }));
+    const result = selectSandboxOutcome({
+      seed,
+      outcomes,
+      context: {
+        canonicalPhase: "Clarity",
+        canonicalStability: "Low",
+        prescribedPhase: "Clarity",
+        setId: "clarity.identification",
+        repNumber: 1,
+        sequenceNumber: developmentRepIndex + 1,
+        previousTrajectoryClass: previous,
+        behaviorModelVersion: 2,
+        continuityTags: ["sandbox-development-plan:v1"],
+        developmentTopicKey: "fractions",
+        developmentRepIndex,
+        developmentCoverageTarget: "recovery",
+        developmentBankKey: "sandbox_stateful_environment",
+        developmentBankVersion: 4,
+      },
+    });
+    previous = result.trajectoryClass;
+    return result.trajectoryClass;
+  });
+  assert.deepEqual(selected, ["breakdown", "near_stable", "supported"]);
+
+  assert.throws(() => selectSandboxOutcome({
+    seed,
+    outcomes: classes.map((trajectoryClass) => outcomeFor({
+      setId: "clarity.identification",
+      repNumber: 1,
+      key: `off_schedule_${trajectoryClass}`,
+      trajectoryClass,
+    })),
+    context: {
+      canonicalPhase: "Clarity",
+      canonicalStability: "Low",
+      prescribedPhase: "Clarity",
+      setId: "clarity.identification",
+      repNumber: 1,
+      sequenceNumber: 1,
+      behaviorModelVersion: 2,
+      continuityTags: ["sandbox-development-plan:v1", "sandbox-development-lessons:fractions:Clarity:1"],
+      developmentTopicKey: "fractions",
+      developmentRepIndex: 0,
+      developmentCoverageTarget: "recovery",
+      developmentBankKey: "sandbox_stateful_environment",
+      developmentBankVersion: 4,
+    },
+  }), /cannot force a breakdown/);
 });

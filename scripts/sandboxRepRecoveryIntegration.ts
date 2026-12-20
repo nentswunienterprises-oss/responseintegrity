@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import { SANDBOX_CAPABILITY_LAYERS } from "../shared/sandboxEnvironment";
 import { SANDBOX_DEVELOPMENT_PLAN_V1 } from "../shared/sandboxDevelopmentPlan";
+import { selectSandboxBehaviorProfileSeed, resolveSandboxBehaviorProfile } from "../shared/sandboxBehaviorProfiles";
 import {
   getDrillSchemaDefinitionByVersion,
   getFieldDefinitionsForRep,
@@ -30,7 +31,7 @@ process.env.RI_SANDBOX_PREPARATION_CAPTURE_V1 = "true";
 const { pool, sessionPool } = await import("../server/db");
 const {
   prepareSandboxEnvironment, recordSandboxPreparation, getSandboxSessionPreparationPreview,
-  submitSandboxEnvironmentRep,
+  submitSandboxEnvironmentRep, getSandboxCapabilityReadiness,
 } = await import("../server/sandboxEnvironment");
 
 const fixtures = {
@@ -101,7 +102,7 @@ try {
     CREATE TABLE users (id varchar PRIMARY KEY);
     CREATE TABLE tutor_assignments (id varchar PRIMARY KEY, tutor_id varchar, operational_mode varchar);
     CREATE TABLE tutor_battle_test_statuses (tutor_assignment_id varchar, mode varchar);
-    CREATE TABLE parent_enrollments (id varchar PRIMARY KEY, is_sandbox_account boolean);
+    CREATE TABLE parent_enrollments (id varchar PRIMARY KEY, is_sandbox_account boolean, assigned_tutor_id varchar, status varchar);
     CREATE TABLE students (id varchar PRIMARY KEY, tutor_id varchar, name varchar, grade varchar,
       parent_enrollment_id varchar, concept_mastery jsonb, updated_at timestamptz);
     CREATE TABLE scheduled_sessions (id varchar PRIMARY KEY, parent_id varchar, tutor_id varchar,
@@ -159,7 +160,7 @@ try {
     INSERT INTO users VALUES ('specialist');
     INSERT INTO tutor_assignments VALUES ('assignment','specialist','sandbox');
     INSERT INTO tutor_battle_test_statuses VALUES ('assignment','sandbox');
-    INSERT INTO parent_enrollments VALUES ('synthetic',true);
+    INSERT INTO parent_enrollments VALUES ('synthetic',true,'specialist','assigned');
   `);
   for (const runner of Object.values(fixtures)) {
     const id = runner.studentId;
@@ -176,8 +177,11 @@ try {
     await fixture.query(
       `INSERT INTO private.specialist_sandbox_trajectory_truth
         (trajectory_id,canonical_phase,canonical_stability,canonical_route,trajectory_seed,behavior_model_version,continuity_tags)
-       VALUES ($1,$2,'Low','normal_training','shared-fixture-seed',2,$3::jsonb)`,
-      [id, runner.phase, JSON.stringify([SANDBOX_DEVELOPMENT_PLAN_V1])]);
+       VALUES ($1,$2,'Low','normal_training',$4,2,$3::jsonb)`,
+      [id, runner.phase, JSON.stringify([SANDBOX_DEVELOPMENT_PLAN_V1]),
+        runner.phase === "Clarity" ? "shared-fixture-seed" : selectSandboxBehaviorProfileSeed({
+          baseSeed: "shared-retry-fixture", existingSeeds: [], preferredProfiles: ["fast_recovery"],
+        })]);
   }
   await fixture.query(
     "INSERT INTO scheduled_sessions (id,parent_id,tutor_id,student_id,type,status) VALUES ('other-booking','parent','specialist','incident','training','confirmed')");
@@ -194,7 +198,8 @@ try {
           const outcome = {
             key, version: 1, phase, setId: set.setId, repNumber: repIndex + 1,
             studentBehavior: "A synthetic response for regression testing.", weight: 1,
-            trajectoryClass: "supported", canonicalObservations,
+            trajectoryClass: phase === "Structured Execution" && pattern === 6 ? "breakdown"
+              : phase === "Structured Execution" && pattern === 2 ? "near_stable" : "supported", canonicalObservations,
             ...(phase === "Structured Execution" && pattern === 6 ? { canonicalPrerequisiteSentinel: "held" } : {}),
           };
           await fixture.query(
@@ -313,7 +318,60 @@ try {
   assert.ok("qualification" in next.readiness);
   assert.equal(next.readiness.qualification.coverageRequirements
     .find(item => item.key === "situation:prerequisite")?.distinctCorrect, 1);
-  console.log("Sandbox rep recovery verified against isolated PostgreSQL.");
+  const availability = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in availability && availability.qualification);
+  assert.ok("prerequisiteRouteAvailability" in availability.qualification);
+  assert.equal(availability.qualification.prerequisiteRouteAvailability.status, "available");
+  assert.equal(availability.qualification.prerequisiteRouteAvailability.eligiblePhaseStudents, 2);
+  assert.equal(availability.qualification.prerequisiteRouteAvailability.rosterCapacity, "established");
+  await fixture.query("UPDATE scheduled_sessions SET status='completed' WHERE student_id IN ('open','other')");
+  const noRoute = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in noRoute && noRoute.qualification);
+  assert.ok("prerequisiteRouteAvailability" in noRoute.qualification);
+  assert.equal(noRoute.qualification.prerequisiteRouteAvailability.status, "available");
+  assert.equal(noRoute.qualification.prerequisiteRouteAvailability.eligiblePhaseStudents, 0);
+  // Fixture-only contrast: no active profile with the scheduled challenge.
+  // Production/Preview learner seeds are never rewritten by the application.
+  const noChallengeSeed = selectSandboxBehaviorProfileSeed({
+    baseSeed: "no-capacity-test", existingSeeds: [], preferredProfiles: ["quietly_strong"],
+  });
+  await fixture.query("UPDATE private.specialist_sandbox_trajectory_truth SET trajectory_seed=$1", [noChallengeSeed]);
+  const deficit = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in deficit && deficit.qualification);
+  assert.ok("prerequisiteRouteAvailability" in deficit.qualification);
+  assert.equal(deficit.qualification.prerequisiteRouteAvailability.rosterCapacity, "additional_student_required");
+  // An already-assigned but not yet linked student is a pending slot, not a
+  // reason to provision another account.
+  await fixture.query("INSERT INTO parent_enrollments VALUES ('pending',true,'specialist','awaiting_tutor_acceptance')");
+  const pendingCapacity = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in pendingCapacity && pendingCapacity.qualification);
+  assert.ok("prerequisiteRouteAvailability" in pendingCapacity.qualification);
+  assert.equal(pendingCapacity.qualification.prerequisiteRouteAvailability.rosterCapacity, "uninitialized_student");
+  // Exercise the actual first-allocation server path against a fresh student.
+  // The existing synthetic students and their evidence remain unchanged.
+  const beforeAllocation = await fixture.query("SELECT trajectory_id,trajectory_seed FROM private.specialist_sandbox_trajectory_truth ORDER BY trajectory_id");
+  await fixture.query("INSERT INTO students VALUES ('fresh','specialist','fresh','8','pending','{}',now())");
+  await fixture.query("INSERT INTO scheduled_sessions (id,parent_id,tutor_id,student_id,type,status) VALUES ('fresh-lesson','parent','specialist','fresh','training','confirmed')");
+  // A new learner has no observed placement. Allocation is allowed, but
+  // the native Training gate must still deny a lesson before Diagnosis.
+  await assert.rejects(prepareSandboxEnvironment({
+    tutorAssignmentId: "assignment", tutorId: "specialist", studentId: "fresh",
+    scheduledSessionId: "fresh-lesson", topic: "Fractions",
+  }), { status: 409, message: /no trustworthy observed Training state/ });
+  const allocated = await fixture.query(
+    `SELECT t.id AS trajectory_id, truth.trajectory_seed FROM public.specialist_sandbox_trajectories t
+      JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id=t.id
+     WHERE t.student_id='fresh' AND t.status='active'`);
+  assert.equal(allocated.rows.length, 1);
+  assert.equal(resolveSandboxBehaviorProfile(allocated.rows[0].trajectory_seed), "fast_recovery");
+  const preserved = await fixture.query("SELECT trajectory_id,trajectory_seed FROM private.specialist_sandbox_trajectory_truth WHERE trajectory_id <> $1 ORDER BY trajectory_id", [allocated.rows[0].trajectory_id]);
+  assert.deepEqual(preserved.rows, beforeAllocation.rows);
+  const recoveredCapacity = await getSandboxCapabilityReadiness({ tutorAssignmentId: "assignment", tutorId: "specialist" });
+  assert.ok("qualification" in recoveredCapacity && recoveredCapacity.qualification);
+  assert.ok("prerequisiteRouteAvailability" in recoveredCapacity.qualification);
+  assert.equal(recoveredCapacity.qualification.prerequisiteRouteAvailability.rosterCapacity, "established");
+  assert.equal(recoveredCapacity.qualification.coverageRequirements.find(item => item.key === "situation:prerequisite")?.distinctCorrect, 1);
+  console.log("Sandbox rep recovery, route availability and native first-allocation roster capacity verified against isolated PostgreSQL.");
 } finally {
   await Promise.all([fixture.end(), pool.end(), sessionPool.end()]);
   await admin.query("DROP DATABASE " + database);

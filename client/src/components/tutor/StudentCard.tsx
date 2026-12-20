@@ -10,6 +10,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { getAuthMode } from "@/lib/authMode";
 import { useStudentWorkflowState, useMarkHandoverCompleted, useRespondToAssignment } from "@/hooks/useStudentWorkflowState";
 import { TutorIntroSessionActions } from "./TutorIntroSessionActions";
+import { ProofSandboxIntroBookingAction } from "./ProofSandboxIntroBookingAction";
 import { useScheduledSession, useTrainingSessions } from "@/hooks/useScheduledSession";
 import { resolveTrainingPackageProgressSummary } from "@shared/trainingPackageQuota";
 import { displayTopicStability, topicStabilityConfirmationLabel } from "@shared/topicStabilityPresentation";
@@ -950,6 +951,7 @@ export function StudentCard({
               parentId={student.parentInfo?.parent_id}
               tutorId={student.tutor_id}
             />
+            {isSandboxStudent ? <ProofSandboxIntroBookingAction studentId={student.id} /> : null}
           </>
         )}
 
@@ -1719,11 +1721,13 @@ function IntroDiagnosticTopicSection({
           const topicsParam = encodeURIComponent(JSON.stringify(launchTopics));
           const phasesParam = encodeURIComponent(JSON.stringify(launchPhases));
           const symptomsParam = encodeURIComponent(JSON.stringify(launchSymptoms));
-          const sessionParam = directDrillLaunch
-            ? ""
-            : introSession?.id
-              ? `&scheduledSessionId=${encodeURIComponent(introSession.id)}`
-              : "";
+          // Sandbox launches use the direct runner, but when the specialist has
+          // a confirmed Intro Session the diagnosis still belongs to that
+          // booking. Preserve its identity so the workflow can consume the
+          // completed Intro and progress into Training.
+          const sessionParam = introSession?.id
+            ? `&scheduledSessionId=${encodeURIComponent(introSession.id)}`
+            : "";
           const firstTopic = encodeURIComponent(launchTopics[0] || "");
           navigate(`/specialist/intro-session/${student.id}?topic=${firstTopic}&topics=${topicsParam}&topicPhases=${phasesParam}&topicSymptoms=${symptomsParam}&context=intro${sessionParam}`);
         }}
