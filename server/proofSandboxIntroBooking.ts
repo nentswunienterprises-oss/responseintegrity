@@ -34,9 +34,9 @@ export function proofSandboxIntroBookingHandler(
                 e.proposal_id, e.is_sandbox_account
            FROM public.students s
            JOIN public.parent_enrollments e ON e.id = s.parent_enrollment_id
-          WHERE s.id = $1
-            AND s.tutor_id = $2
-            AND e.assigned_tutor_id = $2
+          WHERE s.id = $1::uuid
+            AND s.tutor_id = $2::uuid
+            AND e.assigned_tutor_id = $2::uuid
           FOR UPDATE OF s, e`,
         [studentId, tutorId],
       );
@@ -58,7 +58,7 @@ export function proofSandboxIntroBookingHandler(
         `SELECT id, scheduled_time, timezone, status
            FROM public.scheduled_sessions
           WHERE student_id = $1::uuid
-            AND tutor_id = $2
+            AND tutor_id = $2::uuid
             AND type = 'intro'
             AND status NOT IN ('cancelled', 'declined')
           ORDER BY created_at DESC
@@ -75,7 +75,7 @@ export function proofSandboxIntroBookingHandler(
            parent_id, tutor_id, student_id, scheduled_time, scheduled_end, timezone,
            type, status, parent_confirmed, tutor_confirmed, workflow_stage, created_at, updated_at
          ) VALUES (
-           $1, $2, $3::uuid, NOW() + INTERVAL '15 minutes', NOW() + INTERVAL '75 minutes',
+           $1::uuid, $2::uuid, $3::uuid, NOW() + INTERVAL '15 minutes', NOW() + INTERVAL '75 minutes',
            'Africa/Johannesburg', 'intro', 'pending_tutor_confirmation', TRUE, FALSE,
            'proof_synthetic_parent_intro', NOW(), NOW()
          )
@@ -85,7 +85,7 @@ export function proofSandboxIntroBookingHandler(
       await client.query(
         `UPDATE public.parent_enrollments
             SET current_step = 'intro_session_booked', updated_at = NOW()
-          WHERE id = $1 AND current_step = 'assigned'`,
+          WHERE id = $1::uuid AND current_step = 'assigned'`,
         [String(enrollment.enrollment_id)],
       );
       await client.query("COMMIT");
