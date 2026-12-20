@@ -34,8 +34,8 @@ export function proofSandboxIntroBookingHandler(
                 e.proposal_id, e.is_sandbox_account
            FROM public.students s
            JOIN public.parent_enrollments e ON e.id = s.parent_enrollment_id
-          WHERE s.id = $1::uuid
-            AND s.tutor_id = $2::uuid
+          WHERE s.id = $1
+            AND s.tutor_id = $2
             AND e.assigned_tutor_id = $2::uuid
           FOR UPDATE OF s, e`,
         [studentId, tutorId],
