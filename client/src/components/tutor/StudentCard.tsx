@@ -10,6 +10,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { getAuthMode } from "@/lib/authMode";
 import { useStudentWorkflowState, useMarkHandoverCompleted, useRespondToAssignment } from "@/hooks/useStudentWorkflowState";
 import { TutorIntroSessionActions } from "./TutorIntroSessionActions";
+import { ProofSandboxIntroBookingAction } from "./ProofSandboxIntroBookingAction";
 import { useScheduledSession, useTrainingSessions } from "@/hooks/useScheduledSession";
 import { resolveTrainingPackageProgressSummary } from "@shared/trainingPackageQuota";
 import { displayTopicStability, topicStabilityConfirmationLabel } from "@shared/topicStabilityPresentation";
@@ -950,6 +951,7 @@ export function StudentCard({
               parentId={student.parentInfo?.parent_id}
               tutorId={student.tutor_id}
             />
+            {isSandboxStudent ? <ProofSandboxIntroBookingAction studentId={student.id} /> : null}
           </>
         )}
 
