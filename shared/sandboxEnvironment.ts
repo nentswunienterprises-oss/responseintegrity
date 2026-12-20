@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1_BANK, hasSandboxDevelopmentPlan, sandboxDevelopmentCandidates, sandboxDevelopmentLessons, sandboxDevelopmentDraw } from "./sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1_BANK, hasSandboxDevelopmentPlan, sandboxDevelopmentCandidates, sandboxDevelopmentLessons, sandboxDevelopmentDraw, sandboxDevelopmentRecoveryLesson } from "./sandboxDevelopmentPlan";
 import { PHASES, type TopicPhase, type TopicStability } from "./topicConditioningEngine";
 import { normalizeCapabilityProgressionState, type CapabilityStability, type ProgressionAuthority } from "./capabilityProgressionAuthority";
 import {
@@ -121,7 +121,7 @@ export type SandboxOutcomeSelectionContext = {
   developmentRepIndex?: number;
   /** Server-owned targets expose authored evidence opportunities; they never
    * change observation grading or progression authority. */
-  developmentCoverageTarget?: "prerequisite";
+  developmentCoverageTarget?: "prerequisite" | "recovery";
   developmentBankKey?: string;
   developmentBankVersion?: number;
   seenPrerequisiteOpportunityKeys?: string[];
@@ -751,9 +751,10 @@ export function selectSandboxOutcome(input: {
         !Number.isInteger(input.context.developmentRepIndex) || input.context.developmentRepIndex! < 0) {
       throw new Error("Sandbox development plan requires versioned, owned lesson context.");
     }
+    const completedLessons = sandboxDevelopmentLessons(input.context.continuityTags!, input.context.developmentTopicKey, input.context.prescribedPhase);
     const planned = sandboxDevelopmentCandidates({
       seed: input.seed, candidates: plausible, phase: input.context.prescribedPhase,
-      completedLessons: sandboxDevelopmentLessons(input.context.continuityTags!, input.context.developmentTopicKey, input.context.prescribedPhase),
+      completedLessons,
       repIndex: input.context.developmentRepIndex!, previous: input.context.previousTrajectoryClass,
     });
     // Coverage may rank equivalent developmental scenes, never change the response class.
@@ -762,6 +763,16 @@ export function selectSandboxOutcome(input: {
       input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
       input.context.developmentBankVersion === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankVersion &&
       getTrainingPrerequisiteSentinelDefinition(input.context.prescribedPhase) !== null;
+    const targetsRecovery = input.context.developmentCoverageTarget === "recovery" &&
+      input.context.behaviorModelVersion === 2 &&
+      input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
+      input.context.developmentBankVersion === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankVersion;
+    if (targetsRecovery && !sandboxDevelopmentRecoveryLesson({
+      seed: input.seed,
+      completedLessons,
+    })) {
+      throw new Error("Sandbox recovery coverage can only route to the existing authored recovery lesson; it cannot force a breakdown.");
+    }
     if (targetsPrerequisite) {
       const seen = new Set(input.context.seenPrerequisiteOpportunityKeys || []);
       const eligible = planned.filter((item) => {
@@ -788,6 +799,20 @@ export function selectSandboxOutcome(input: {
         ].join(":"))) / Math.max(0.05, item.weight);
         return [...eligible].sort((a, b) => score(a) - score(b) || a.key.localeCompare(b.key))[0];
       }
+    }
+    if (targetsRecovery) {
+      // Recovery is a session-level opportunity: the authored lesson must
+      // preserve its planned breakdown -> intermediate -> supported sequence.
+      // Prefer a fresh compatible scene within that already planned class;
+      // never add a class to the candidate set or manufacture a breakdown.
+      const recent = new Set(input.context.recentOutcomeKeys || []);
+      const fresh = planned.filter((item) => !recent.has(item.key));
+      const scenes = fresh.length ? fresh : planned;
+      const score = (item: SandboxOutcomeDefinition) => -Math.log(sandboxDevelopmentDraw([
+        "sandbox-coverage-recovery-v1", input.seed, input.context.sequenceNumber,
+        input.context.developmentTopicKey, item.key, item.version,
+      ].join(":"))) / Math.max(0.05, item.weight);
+      return [...scenes].sort((a, b) => score(a) - score(b) || a.key.localeCompare(b.key))[0];
     }
     // Retain the already-gated exceptional worked-example incident during
     // initial development only, after the profile's opening opportunities.

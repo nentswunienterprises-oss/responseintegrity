@@ -1,0 +1,70 @@
+# Sandbox Development Coverage: Bounded Operating Design
+
+Status: design baseline for Proof acceptance; population reliability and runtime enforcement remain open gates.
+Date: 2026-12-19
+
+## Purpose
+
+Make Specialist development coverage predictable enough to plan, guide, and diagnose while retaining genuine student trajectories and earned evidence. This design governs the 27-slot V2 development-coverage gate. The separate graduation gate still requires eight consecutive clean sessions, with two in each phase.
+
+## Fixed coverage contract
+
+V2 requires 27 distinct valid evidence slots:
+
+| Requirement family | Slots |
+| --- | ---: |
+| Modes: preparation, training, session closure, continuity, targeted re-diagnosis | 5 |
+| Preparation contexts: Training and targeted re-diagnosis | 2 |
+| Diagnosis preparation: one for each of four phases | 4 |
+| Situations: two each for independent execution, conditional, breakdown, recovery, prerequisite, routing, state change, and timed pressure | 16 |
+| **Total** | **27** |
+
+Only complete, technically valid, exact, condition-preserved evidence aligned to the canonical record counts. Duplicate opportunity identities do not fill another slot. A profile assignment, booking, session count, or successful phase progression alone earns no slot.
+
+## Planning target
+
+- **Target:** complete all 27 slots within 14 completed booked Sandbox sessions.
+- **Service ceiling:** 16 completed booked Sandbox sessions. Count every completed session, including sessions that add no slot. This is an operating target for acceptance and escalation, not an entitlement limit or a runtime-enforced stop today.
+- **Planning window:** six weeks when at least three sessions can be completed each week. Report availability and booking delays separately from system performance.
+- **Re-diagnosis:** current runtime allows up to 12 probes per confirmed lesson. Follow the system's continuation or blocked state; do not repeat probes to seek a preferred response. Re-diagnosis remains evidence-led and can expose an incorrect Specialist decision.
+- **At session 16 with coverage incomplete:** preserve the Specialist's Sandbox state and all evidence; stop generic repeat sessions as the plan; provide the precise unmet slot list, eligible and nearest authored routes, and blocker/session history to the Territory Director. Continue only after an explicit route correction. Never reset counters, force an outcome, or grant a slot to meet the target.
+
+The 14-session aim reflects the dedicated Proof account that reached 27/27 after 14 completed sessions and a system-directed targeted re-diagnosis. It is a single observed journey, not proof that every Specialist or roster will meet the ceiling. The ceiling becomes a service commitment only after the acceptance matrix below passes.
+
+## Planning and targeting logic
+
+1. Read the persisted V2 ledger and present exact unmet slots and distinctness rules to the Specialist.
+2. Rank owned, booked trajectories by current native eligibility, phase compatibility, route distance, and missing authored opportunity capacity. Keep this ranking aggregate; never reveal private seeds or future responses.
+3. Continue regular condition-preserved Training when it can progress naturally. Prefer an unseen authored prerequisite check only within the compatible developmental response class.
+4. Use Recovery only on the existing authored fast-recovery challenge arc at its phase-entry or scheduled maintenance lesson. Preserve the authored breakdown → intermediate → supported sequence. Never induce a breakdown to fill the Recovery slot.
+5. When observation/evidence errors occur, preserve them and follow the native correction or re-diagnosis route. Do not edit history or count a duplicate as new coverage.
+6. After each completed session, recalculate the exact remaining slots and route availability. If no valid route exists, surface a route-availability blocker rather than scheduling a generic loop.
+
+## Specialist-facing session plan
+
+Before each booking, show the assigned student, phase/topic, session purpose, preparation context, applicable conditions, and which unmet slot(s) the current route may satisfy. Label route opportunities as eligible, not guaranteed: the student's actual response determines whether the event qualifies. After the session, show completed slots, unmet slots, the evidence source for each new credit, the next eligible route, and the session count against the 14/16 targets. Never show hidden student truth or canonical answers.
+
+## Acceptance matrix and pass criteria
+
+Run fresh Proof journeys through the actual Specialist UI and ordinary booking/evidence paths. Use balanced, naturally allocated trajectories representing all six authored profiles: clarity-fragile, reassurance-seeking, pressure-fragile, fast-recovery, uneven-performance, and quietly-strong. Do not write counters or scored evidence through fixtures. Direct database fixtures may establish isolated setup only; the accepted trajectory and coverage evidence must come from native execution.
+
+For Specialist-only runs against synthetic families, the exact Capability Proof Preview exposes a guarded synthetic-parent intro-booking action from an owned Sandbox student card. It may establish only the pending intro appointment and onboarding booking step. The Specialist must confirm the appointment and complete intro diagnosis in the ordinary UI; all later proposal/parent-acceptance gates remain separate. This setup creates no package, response, trajectory, evaluation, or coverage evidence.
+
+For every journey capture: completed booked session number; exact ledger requirement key; unique opportunity key and source evidence ID; student/trajectory identity; phase and profile; route availability before the session; re-diagnosis lesson/probe count and result; repeated-opportunity count; material Specialist errors; and technical or scheduling blockers.
+
+Pass only if each fresh journey reaches 27/27 by session 16, no duplicate earns credit, all Specialist choices match the observed synthetic behavior, all required responses occur only through authored compatible routes, and no identity/history is rewritten. A journey that misses the ceiling fails the service objective even if it eventually reaches 27/27. Report each profile and journey separately; do not average a failing profile away.
+
+The focused engine checks currently pass for coverage distinctness, evaluator integrity, six-profile phase progression, and authored Recovery routing. Existing longitudinal profile checks cover progression across 12 fresh six-profile rosters. They do not measure completion of all 27 slots within 16 booked sessions. The dedicated Proof account's 14-session completion is the first end-to-end observation; the balanced multi-journey matrix remains required before declaring the target reliable.
+
+## Current status
+
+| Decision | Status |
+| --- | --- |
+| 27 distinct valid evidence slots | Existing approved runtime policy |
+| Genuine, evidence-led trajectory and natural response behavior | Existing runtime design; verified by focused tests and one Proof journey |
+| 14-session planning aim; 16-session escalation ceiling | Defined here; surfaced in the Specialist dashboard as a route-review prompt |
+| Six-week planning window at three sessions weekly | Planning assumption, dependent on availability |
+| 27/27 across balanced profile journeys by session 16 | Not yet demonstrated |
+| Automatic stop of sessions at session 16 | Not implemented; booked Sandbox work remains available, while generic repetition is flagged for TD route review |
+
+The design baseline and Specialist-facing escalation prompt are implemented. Population reliability is not declared until the end-to-end matrix passes; the prompt is guidance, not an automated booking lock or a replacement for Territory Director route correction.

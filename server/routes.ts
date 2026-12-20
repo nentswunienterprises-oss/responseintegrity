@@ -2,6 +2,7 @@ import { confidentialReference, ensurePrivateBucket, createConfidentialDownloadH
 import { captureDemandParent } from "./demandCapture";
 import { normalizeScheduledInstant, normalizeScheduledTimeZone } from "./bookingTimezone";
 import { registerDemandProductionRoutes } from "./demandProduction";
+import { registerProofSandboxIntroBooking } from "./proofSandboxIntroBooking";
 import { demandAssignmentBlock, resolveEntryType, resolveParentBillingEntryType } from "../shared/demandProduction";
 import { updateDiagnosisProposalSnapshotPackage } from "@shared/diagnosisProposalCopy";
 import type { Express, Request, Response } from "express";
@@ -5426,6 +5427,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/confidential-file", isAuthenticated,
     createConfidentialDownloadHandler({ query: (sql, values) => pool.query(sql, values), client: supabase, supabaseUrl: process.env.SUPABASE_URL || "" }));
   registerDemandProductionRoutes(app, { client: supabase, isAuthenticated, requireRole });
+  registerProofSandboxIntroBooking(app, { pool, isAuthenticated, requireTutor: requireRole(["tutor"]) });
 
   app.post(
     "/api/proof/personas/provision",

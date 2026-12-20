@@ -25,6 +25,22 @@ export const SANDBOX_QUALIFICATION_V2 = {
   diagnosisPhases:["Clarity","Structured Execution","Controlled Discomfort","Time Pressure Stability"],
   profileOpportunityMinimum:0,
 } as const;
+/** Operating target for V2 development coverage; this is not a qualification shortcut. */
+export const SANDBOX_COVERAGE_TARGET_SESSIONS = 14;
+export const SANDBOX_COVERAGE_ESCALATION_SESSIONS = 16;
+export type SandboxCoverageSessionStatus = "complete" | "within_target" | "target_passed" | "escalation_due";
+export function getSandboxCoverageSessionStatus(input: {
+  completedSessions: number;
+  coverageComplete: boolean;
+}): SandboxCoverageSessionStatus {
+  if (input.coverageComplete) return "complete";
+  const completedSessions = Number.isFinite(input.completedSessions)
+    ? Math.max(0, Math.floor(input.completedSessions))
+    : 0;
+  if (completedSessions >= SANDBOX_COVERAGE_ESCALATION_SESSIONS) return "escalation_due";
+  if (completedSessions >= SANDBOX_COVERAGE_TARGET_SESSIONS) return "target_passed";
+  return "within_target";
+}
 export type SandboxQualificationMode=typeof SANDBOX_QUALIFICATION_V1.modes[number];
 export type SandboxQualificationEvidence={
   id:string;occurredAt:string;kind:"opportunity"|"session";mode:SandboxQualificationMode;

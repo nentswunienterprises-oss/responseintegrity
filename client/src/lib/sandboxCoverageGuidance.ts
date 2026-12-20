@@ -75,7 +75,7 @@ export function getSandboxCoverageGuidance(key: string, category: string, label:
         whatCounts: "A distinct completed opportunity the system identifies as a breakdown, with valid observations and evidence and the prescribed condition preserved.",
       },
       recovery: {
-        whatToDo: "Use the Sandbox follow-up after a breakdown and continue the guided rep through the student's recovery response. Record the recovery behavior that is actually observed.",
+        whatToDo: "When Recovery is still needed, follow the next assigned lesson only if the runner routes it to the existing versioned fast-recovery challenge plan. Run the prescribed reps and record each response accurately; do not induce or prompt for a breakdown. If no eligible lesson is available, treat that as a routing blocker instead of repeating generic sessions in hope.",
         whatCounts: "A distinct completed opportunity with a recorded recovery response and valid linked evidence. The recovery must be observable in the saved record.",
       },
       prerequisite: {
