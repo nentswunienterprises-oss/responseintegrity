@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference } from './sandboxDevelopmentPlan';
+import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentRecoveryLesson } from './sandboxDevelopmentPlan';
 import { resolveSandboxBehaviorProfile, SANDBOX_BEHAVIOR_PROFILE_IDS_V1, selectSandboxBehaviorProfileSeed } from './sandboxBehaviorProfiles';
 import { selectSandboxOutcome, evaluateSandboxCompletedSession, nextSandboxContinuityState, compareSandboxTurn, type SandboxOutcomeDefinition, type SandboxCompletedTurn } from './sandboxEnvironment';
 import { getDrillSchemaDefinition, getFieldDefinitionsForRep, getEvidenceSelectionIdentity, resolveEvidenceSelection } from './responseIntegrityDrillRegistry';
@@ -70,6 +70,17 @@ test('all six profiles reach each subsequent phase through the unchanged evaluat
    assert.ok(reached,`${profile} must develop through ${phase}, got ${JSON.stringify(state)}`);
   }
  }
+});
+
+test('Recovery coverage routes only to the existing fast-recovery challenge arc',()=>{
+ const seed=seedFor('fast_recovery');
+ assert.equal(sandboxDevelopmentRecoveryLesson({seed,completedLessons:0}),true);
+ assert.equal(sandboxDevelopmentRecoveryLesson({seed,completedLessons:6}),true);
+ assert.equal(sandboxDevelopmentRecoveryLesson({seed,completedLessons:1}),false);
+ assert.equal(sandboxDevelopmentRecoveryLesson({seed:seedFor('quietly_strong'),completedLessons:0}),false);
+ const run=runLesson({seed,phase:'Time Pressure Stability',state:{phase:'Time Pressure Stability',stability:'Low',progressionAuthority:'building'},tags:[marker],previous:null,sequence:0,session:1});
+ assert.deepEqual(run.turns.slice(0,3).map(turn=>turn.outcome.trajectoryClass),['breakdown','near_stable','supported']);
+ assert.equal(run.result.systemOutcomeMatched,true);
 });
 
 test('12 fresh six-profile rosters can progress sequentially through all four phases',()=>{

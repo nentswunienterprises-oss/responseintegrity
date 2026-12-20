@@ -1433,3 +1433,71 @@ test("projected V4 challenge positions expose distinct prerequisite checks witho
     assert.ok(encountered.size >= 1, phase + " has no reachable projected prerequisite check during an authored challenge lesson");
   }
 });
+
+test("Recovery coverage target can use only the preplanned fast-recovery sequence", () => {
+  const seed = selectSandboxBehaviorProfileSeed({
+    baseSeed: "coverage-recovery-target",
+    existingSeeds: [],
+    preferredProfiles: ["fast_recovery"],
+  });
+  const classes: SandboxOutcomeDefinition["trajectoryClass"][] = [
+    "breakdown", "conditional", "near_stable", "supported",
+  ];
+  let previous: SandboxOutcomeDefinition["trajectoryClass"] | undefined;
+  const selected = [0, 1, 2].map((developmentRepIndex) => {
+    const outcomes = classes.map((trajectoryClass) => outcomeFor({
+      setId: "clarity.identification",
+      repNumber: 1,
+      key: `coverage_recovery_${developmentRepIndex}_${trajectoryClass}`,
+      trajectoryClass,
+    }));
+    const result = selectSandboxOutcome({
+      seed,
+      outcomes,
+      context: {
+        canonicalPhase: "Clarity",
+        canonicalStability: "Low",
+        prescribedPhase: "Clarity",
+        setId: "clarity.identification",
+        repNumber: 1,
+        sequenceNumber: developmentRepIndex + 1,
+        previousTrajectoryClass: previous,
+        behaviorModelVersion: 2,
+        continuityTags: ["sandbox-development-plan:v1"],
+        developmentTopicKey: "fractions",
+        developmentRepIndex,
+        developmentCoverageTarget: "recovery",
+        developmentBankKey: "sandbox_stateful_environment",
+        developmentBankVersion: 4,
+      },
+    });
+    previous = result.trajectoryClass;
+    return result.trajectoryClass;
+  });
+  assert.deepEqual(selected, ["breakdown", "near_stable", "supported"]);
+
+  assert.throws(() => selectSandboxOutcome({
+    seed,
+    outcomes: classes.map((trajectoryClass) => outcomeFor({
+      setId: "clarity.identification",
+      repNumber: 1,
+      key: `off_schedule_${trajectoryClass}`,
+      trajectoryClass,
+    })),
+    context: {
+      canonicalPhase: "Clarity",
+      canonicalStability: "Low",
+      prescribedPhase: "Clarity",
+      setId: "clarity.identification",
+      repNumber: 1,
+      sequenceNumber: 1,
+      behaviorModelVersion: 2,
+      continuityTags: ["sandbox-development-plan:v1", "sandbox-development-lessons:fractions:Clarity:1"],
+      developmentTopicKey: "fractions",
+      developmentRepIndex: 0,
+      developmentCoverageTarget: "recovery",
+      developmentBankKey: "sandbox_stateful_environment",
+      developmentBankVersion: 4,
+    },
+  }), /cannot force a breakdown/);
+});
