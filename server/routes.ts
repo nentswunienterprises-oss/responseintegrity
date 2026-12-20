@@ -13803,6 +13803,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         weekEnd.setDate(weekEnd.getDate() + 6);
         weekEnd.setHours(23, 59, 59, 999);
 
+        // The browser already knows the Specialist's local week boundaries.
+        // Honor them so sessions near local midnight are not dropped when the
+        // Preview server runs in UTC (for example, Monday 00:01 in Johannesburg).
+        const requestedWeekStartUtc = new Date(String(req.query.weekStartUtc || ""));
+        const requestedWeekEndUtc = new Date(String(req.query.weekEndUtc || ""));
+        const requestedWeekDuration = requestedWeekEndUtc.getTime() - requestedWeekStartUtc.getTime();
+        if (
+          Number.isFinite(requestedWeekStartUtc.getTime()) &&
+          Number.isFinite(requestedWeekEndUtc.getTime()) &&
+          requestedWeekDuration > 0 &&
+          requestedWeekDuration <= 8 * 24 * 60 * 60 * 1000
+        ) {
+          weekStart.setTime(requestedWeekStartUtc.getTime());
+          weekEnd.setTime(requestedWeekEndUtc.getTime() - 1);
+        }
+
         if (usesDirectProofSessionDatabase()) {
           const scheduleResult = await pool.query(
             `SELECT id, scheduled_time, scheduled_end, timezone, status, type, workflow_stage,
