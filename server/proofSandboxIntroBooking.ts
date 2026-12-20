@@ -58,7 +58,7 @@ export function proofSandboxIntroBookingHandler(
         `SELECT id, scheduled_time, timezone, status
            FROM public.scheduled_sessions
           WHERE student_id = $1::uuid
-            AND tutor_id = $2::uuid
+            AND tutor_id = $2
             AND type = 'intro'
             AND status NOT IN ('cancelled', 'declined')
           ORDER BY created_at DESC
@@ -75,7 +75,7 @@ export function proofSandboxIntroBookingHandler(
            parent_id, tutor_id, student_id, scheduled_time, scheduled_end, timezone,
            type, status, parent_confirmed, tutor_confirmed, workflow_stage, created_at, updated_at
          ) VALUES (
-           $1::uuid, $2::uuid, $3::uuid, NOW() + INTERVAL '15 minutes', NOW() + INTERVAL '75 minutes',
+           $1, $2, $3::uuid, NOW() + INTERVAL '15 minutes', NOW() + INTERVAL '75 minutes',
            'Africa/Johannesburg', 'intro', 'pending_tutor_confirmation', TRUE, FALSE,
            'proof_synthetic_parent_intro', NOW(), NOW()
          )
