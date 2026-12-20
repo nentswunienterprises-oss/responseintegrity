@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 20034)
-Total output lines: 1755
-
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -567,7 +564,691 @@ export function StudentCard({
     const seen = new Set();
     return activationsData.activations.filter((a) => {
       if (!a.topic) return false;
-      const t = Str…8034 tokens truncated…-2 ${reDiagnosisRequired ? "border-primary/35 bg-primary/10" : "border-[rgba(255,240,240,0.14)] bg-[rgba(255,240,240,0.035)]"}`}>
+      const t = String(a.topic).trim();
+      if (seen.has(t)) return false;
+      seen.add(t);
+      return true;
+    }).map((a) => ({ topic: a.topic, activatedAt: a.created_at }));
+  }, [activationsData]);
+
+  const explicitlyActivatedTopicNames = useMemo(
+    () => new Set(activationTopics.map(({ topic }) => String(topic).trim())),
+    [activationTopics]
+  );
+
+  // True if there are any persisted topics
+  const hasPersistedTopics = Object.keys(persistedTopics).length > 0;
+
+  // Fetch all sessions for this student
+  const { data: allSessions } = useQuery({
+    queryKey: ["/api/tutor/sessions"],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/tutor/sessions");
+      return res.json();
+    },
+    enabled: !!student.id,
+  });
+
+  // Filter sessions for this student
+  const studentSessions = useMemo(
+    () => (allSessions || []).filter((session) => session.studentId === student.id),
+    [allSessions, student.id]
+  );
+
+  // Build topic list using shared buildTopics utility for accurate phase/stability, then merge in activation topics
+  const allTopics = useMemo(() => {
+    const baseTopics = buildTopics(
+      reportedTopics.join(", ") || null,
+      student.topicConditioning || null,
+      persistedTopics,
+      studentSessions
+    );
+    const baseTopicNames = new Set(baseTopics.map(t => t.topic));
+    const merged = [...baseTopics];
+    activationTopics.forEach(({ topic, activatedAt }) => {
+      if (!baseTopicNames.has(topic)) {
+        merged.push({
+          topic,
+          phase: "Clarity",
+          stability: "Low",
+          progressionAuthority: null,
+          hasObservedState: false,
+          lastUpdated: activatedAt || null,
+          lastSession: activatedAt ? formatRelativeTime(new Date(activatedAt)) : "Activated",
+          trend: "Stable",
+          entryDiagnosis: "Activated by Specialist.",
+          recentLogs: [],
+          timeline: [],
+        });
+      }
+    });
+    return merged;
+  }, [persistedTopics, student.topicConditioning, reportedTopics, studentSessions, activationTopics]);
+
+  const topicsInConditioning = useMemo(() => {
+    const byTopic = new Map<string, { topic: string; phase: string; stability: string; progressionAuthority?: "building" | "exit_confirmation_eligible" | "transfer_maintenance" | null }>();
+
+    allTopics.forEach((entry) => {
+      const topic = normalizeTopicLabel(entry?.topic);
+      const topicKey = normalizeTopicKey(entry?.topic);
+      if (!topic || !topicKey) return;
+
+      // A proposal/persisted seed is not proof of Specialist activation.
+      // Keep the topic out of active conditioning until there is an explicit
+      // activation record or genuine observed session evidence.
+      const explicitlyActivated = Array.from(explicitlyActivatedTopicNames).some(
+        (activatedTopic) => normalizeTopicKey(activatedTopic) === topicKey,
+      );
+      if (!explicitlyActivated && !entry?.hasObservedState) return;
+
+      const normalizedEntry = {
+        topic,
+        phase: entry?.hasObservedState
+          ? (normalizePhaseLabel(entry.phase) || "Structured Execution")
+          : "Unknown",
+        stability: entry?.hasObservedState
+          ? (normalizeStabilityLabel(entry.stability) || "Low")
+          : "Unknown",
+        progressionAuthority: entry?.progressionAuthority ?? null,
+      };
+
+      const existing = byTopic.get(topicKey);
+      const nextHasObservedState = normalizedEntry.phase !== "Unknown" || normalizedEntry.stability !== "Unknown";
+      const existingHasObservedState = existing
+        ? existing.phase !== "Unknown" || existing.stability !== "Unknown"
+        : false;
+
+      if (!existing || (nextHasObservedState && !existingHasObservedState)) {
+        byTopic.set(topicKey, normalizedEntry);
+      }
+    });
+
+    // Parent-reported/proposal topics are context for Specialist review, not active
+    // conditioning. Only persisted topic states and explicit activation records
+    // may populate this map; diagnosis then supplies observed phase/stability.
+
+    return Array.from(byTopic.values());
+  }, [allTopics, student.topicConditioning]);
+
+  // Pick the most recently updated topic for display
+  const latestEntry = allTopics
+    .filter((entry: any) => entry?.topic && entry?.lastUpdated)
+    .sort((a: any, b: any) => new Date(b.lastUpdated).getTime() - new Date(a.lastUpdated).getTime())[0] as any | undefined;
+
+  const hasTopics = !!latestEntry;
+  const displayTopic = (hasTopics
+    ? normalizeTopicLabel(latestEntry.topic)
+    : normalizeTopicLabel(topicConditioning?.topic)) || reportedTopics[0] || "Current class topic";
+  const displayPhase = (hasTopics
+    ? (latestEntry?.hasObservedState ? normalizePhaseLabel(latestEntry.phase) : "Unknown")
+    : normalizePhaseLabel(topicConditioning?.entry_phase)) || "Structured Execution";
+  const displayStability = (hasTopics
+    ? (latestEntry?.hasObservedState ? normalizeStabilityLabel(latestEntry.stability) : "Unknown")
+    : normalizeStabilityLabel(topicConditioning?.stability)) || "Low";
+
+  const topicConditioningLastUpdatedRaw = hasTopics
+    ? latestEntry.lastUpdated
+    : topicConditioning?.lastUpdated || topicConditioning?.last_updated || null;
+  const topicConditioningLastUpdated = topicConditioningLastUpdatedRaw
+    ? new Date(topicConditioningLastUpdatedRaw)
+    : null;
+  const hasTopicConditioningTimestamp = !!(
+    topicConditioningLastUpdated && !Number.isNaN(topicConditioningLastUpdated.getTime())
+  );
+  const handoverVerificationActive = Boolean(
+    effectiveWorkflow?.handoverVerificationRequired && !effectiveWorkflow?.handoverCompleted
+  );
+  const parentEnrollmentTutorId = String(
+    student?.parentInfo?.assigned_tutor_id || student?.parentInfo?.assignedTutorId || "",
+  ).trim();
+  const cardTutorId = String(student?.tutor_id || student?.tutorId || "").trim();
+  const hasAuthoritativePendingAssignment = Boolean(
+    student?.parentInfo?.id &&
+      parentEnrollmentTutorId &&
+      parentEnrollmentTutorId === cardTutorId &&
+      String(student?.parentInfo?.status || "").trim().toLowerCase() ===
+        "awaiting_tutor_acceptance",
+  );
+  const workflowLabel = getWorkflowLabel(effectiveWorkflow);
+  const sandboxCardTheme = isSandboxStudent ? getSandboxCardTheme(student) : null;
+
+  return (
+    <div
+      data-student-id={String(student.id)}
+      className="relative rounded-2xl border border-primary/15 bg-background p-5 shadow-sm transition-shadow hover:shadow-md sm:p-6 tutor-pod-student-card"
+    >
+      <div className="pointer-events-none absolute inset-0">
+        <span className="absolute left-3 top-3 h-3 w-3 border-l border-t border-primary/55" />
+        <span className="absolute right-3 top-3 h-3 w-3 border-r border-t border-primary/55" />
+        <span className="absolute bottom-3 left-3 h-3 w-3 border-b border-l border-primary/55" />
+        <span className="absolute bottom-3 right-3 h-3 w-3 border-b border-r border-primary/55" />
+      </div>
+      {sandboxCardTheme && (
+        <div className="ri-student-info-card mb-4 flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/10 px-3 py-2">
+          <div className="flex items-center gap-2">
+            <span
+              className="h-3 w-3 rounded-full ring-2 ring-primary/20"
+              style={{ backgroundColor: sandboxCardTheme.accent }}
+            />
+            <span className="text-xs font-semibold uppercase tracking-[0.08em]" style={{ color: sandboxCardTheme.accent }}>
+              Sandbox {sandboxCardTheme.ordinal}
+            </span>
+          </div>
+          <span className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Practice account</span>
+        </div>
+      )}
+      <div className="tutor-pod-student-card-header pb-5 border-b border-border/60">
+        <div className="flex items-start gap-3 min-w-0 w-full">
+          <Avatar className="w-14 h-14 border border-primary/15 flex-shrink-0">
+            <AvatarFallback className="bg-muted text-foreground font-semibold text-sm tracking-[0.04em]">
+              {initials}
+            </AvatarFallback>
+          </Avatar>
+          <div className="flex-1 min-w-0">
+            <div className="flex flex-col min-w-0">
+              <span className="tutor-pod-student-card-header-name block text-lg font-semibold tracking-[-0.01em] min-w-0" style={{overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>{student.name}</span>
+              <div className="flex flex-row flex-wrap items-center gap-2 mt-1">
+                <Badge variant="outline" className="tutor-pod-student-card-header-badge text-[10px] uppercase tracking-[0.08em] border-primary/20 text-muted-foreground">
+                  {workflowLabel}
+                </Badge>
+                <div className="ri-student-info-card rounded-xl border border-primary/20 bg-muted/20 px-3 py-1 text-right tutor-pod-student-card-header-progress">
+                  <span className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">{progressLabel} </span>
+                  <span className="ml-1 text-lg font-semibold tabular-nums text-foreground">{progressAvailable ? `${sessionProgress}/${progressTotal}` : "—"}</span>
+                </div>
+              </div>
+            </div>
+            <div className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground mt-1">
+              {student.grade ? formatTutorGradeLabel(student.grade) : "Grade pending"}
+              {studentSchool ? ` · ${studentSchool}` : ""}
+            </div>
+            {student.parentInfo && (
+              <div className="ri-student-info-card mt-3 rounded-xl border border-border/60 bg-muted/20 px-3 py-2 text-sm">
+                <p className="text-muted-foreground">Parent: <span className="font-medium text-foreground">{student.parentInfo.parent_full_name}</span></p>
+                <p className="mt-1 text-xs text-muted-foreground break-all">{student.parentInfo.parent_email}</p>
+                <div className="mt-3">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 px-3"
+                    onClick={async () => {
+                      const email = String(student.parentInfo.parent_email || "");
+                      if (!email) return;
+                      try {
+                        await navigator.clipboard.writeText(email);
+                        toast({ title: "Email copied", description: "Parent email copied to clipboard." });
+                      } catch (error) {
+                        toast({ title: "Copy failed", description: "Unable to copy email to clipboard.", variant: "destructive" });
+                      }
+                    }}
+                  >
+                    <Copy className="mr-1 h-3 w-3" />
+                    Copy email
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-4 pt-5">
+        {isSandboxStudent ? (
+          <div className="ri-student-info-card rounded-xl border border-dashed border-primary/20 bg-background p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Compass className="h-4 w-4 text-primary" />
+                <p className="text-sm font-semibold text-foreground">Sandbox guide</p>
+              </div>
+              <Button variant="outline" size="sm" className="h-8 px-3 text-xs" onClick={() => setShowSandboxGuide((prev) => !prev)}>
+                {showSandboxGuide ? "Hide steps" : "Show steps"}
+              </Button>
+            </div>
+            {showSandboxGuide ? (
+              <div className="mt-3 space-y-2">
+                {sandboxGuideSteps.map((step) => (
+                  <div key={step.id} className="rounded-lg border border-border/60 bg-background/90 p-2.5">
+                    <div className="flex items-start gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-foreground">{step.title}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">{step.detail}</p>
+
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {workflow?.proposalAccepted && (
+          <div className="space-y-3">
+            <div className="ri-student-info-card rounded-xl border border-primary/20 bg-muted/20 px-4 py-3">
+              <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Program Progress</p>
+              <p className="mt-2 text-2xl font-semibold text-foreground tabular-nums">
+                {progressAvailable
+                  ? isSandboxStudent
+                    ? `${sessionProgress} of ${progressTotal} sessions used`
+                    : `${sessionProgress} of ${progressTotal}`
+                  : "Package status unavailable"}
+              </p>
+            </div>
+            {progressAvailable ? (
+              <div className="h-1.5 bg-muted rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-primary transition-all duration-300"
+                  style={{ width: `${Math.min((sessionProgress / progressTotal) * 100, 100)}%` }}
+                />
+              </div>
+            ) : null}
+            <p className="text-xs text-muted-foreground">
+              {progressAvailable
+                ? `${sessionsRemaining} ${isSandboxStudent ? "package " : ""}session${sessionsRemaining === 1 ? "" : "s"} remaining`
+                : unavailablePackageCopy}
+            </p>
+            {/* --- END TOPIC SUMMARY ROW --- */}
+          </div>
+        )}
+
+        {workflowLoading && <p className="text-xs text-muted-foreground">Loading workflow...</p>}
+
+        {workflow?.proposalAccepted && topicsInConditioning.length > 0 && (
+          <>
+
+            <div className="pt-4 border-t border-border/60 space-y-3">
+            <p className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">Topics In Conditioning</p>
+            {topicsInConditioning.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                {topicsInConditioning.map((topic) => (
+                  <div key={topic.topic} className="ri-student-info-card rounded-xl border border-primary/20 bg-muted/20 px-4 py-3">
+                    <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">{topic.topic}</p>
+                    <div className="mt-2 flex flex-wrap items-start gap-2">
+                      <span className="min-w-0 text-sm font-medium leading-5 text-foreground">{topic.phase}</span>
+                      <span className="shrink-0 whitespace-nowrap text-xs px-2 py-0.5 rounded-full border border-primary/20 bg-muted/40 text-foreground">
+                        {displayTopicStability(topic.stability)}
+                      </span>
+                      {topicStabilityConfirmationLabel(topic.stability, topic.phase, topic.progressionAuthority) ? (
+                        <span className="text-[11px] text-muted-foreground">
+                          {topicStabilityConfirmationLabel(topic.stability, topic.phase, topic.progressionAuthority)}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {hasTopicConditioningTimestamp && (
+              <p
+                className="text-xs text-muted-foreground"
+                title={`Last updated ${topicConditioningLastUpdated?.toLocaleDateString()} at ${topicConditioningLastUpdated?.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
+              >
+                Updated {formatRelativeTime(topicConditioningLastUpdated)}
+              </p>
+            )}
+          </div>
+          </>
+        )}
+
+        {handoverVerificationActive && (
+          <HandoverVerificationSection
+            studentId={student.id}
+            studentName={student.name}
+            session={introSessionDetails}
+            displayTopic={displayTopic}
+            displayPhase={displayPhase}
+            displayStability={displayStability}
+            onMarkCompleted={() => markHandoverCompleted.mutate()}
+            isMarkingCompleted={markHandoverCompleted.isPending}
+            completionError={
+              markHandoverCompleted.isError
+                ? markHandoverCompleted.error instanceof Error
+                  ? markHandoverCompleted.error.message
+                  : "Failed to mark continuity check complete"
+                : ""
+            }
+          />
+        )}
+
+
+        {effectiveWorkflow &&
+          !effectiveWorkflow.assignmentAccepted &&
+          hasAuthoritativePendingAssignment && (
+          <div className="pt-4 border-t border-border/60 space-y-2">
+            <p className="text-xs text-muted-foreground text-center">
+              New parent assignment received. Accept or decline this assignment before intro booking can begin.
+            </p>
+            <PreSessionIntelligenceSummary
+              reportedTopics={reportedTopics}
+              topicIntelligence={topicIntelligence}
+            />
+            <Button
+              className="w-full"
+              variant="outline"
+              size="sm"
+              onClick={() => setAssignmentModalOpen(true)}
+              disabled={respondToAssignment.isPending}
+            >
+              Review Assignment
+            </Button>
+            {respondToAssignment.isError && (
+              <p className="text-xs text-primary text-center">
+                {respondToAssignment.error instanceof Error
+                  ? respondToAssignment.error.message
+                  : "Failed to submit assignment decision"}
+              </p>
+            )}
+          </div>
+        )}
+
+        {effectiveWorkflow?.assignmentAccepted && !handoverVerificationActive && !effectiveWorkflow.introConfirmed && (
+          <>
+            <PreSessionIntelligenceSummary
+              reportedTopics={reportedTopics}
+              topicIntelligence={topicIntelligence}
+            />
+            <TutorIntroSessionActions
+              studentId={student.id}
+              parentId={student.parentInfo?.parent_id}
+              tutorId={student.tutor_id}
+            />
+            {isSandboxStudent ? <ProofSandboxIntroBookingAction studentId={student.id} /> : null}
+          </>
+        )}
+
+        {effectiveWorkflow?.assignmentAccepted && handoverVerificationActive && (
+          <TutorIntroSessionActions
+            studentId={student.id}
+            parentId={student.parentInfo?.parent_id}
+            tutorId={student.tutor_id}
+            sessionLabelOverride="continuity check"
+          />
+        )}
+
+        {!handoverVerificationActive && effectiveWorkflow?.assignmentAccepted && effectiveWorkflow?.introConfirmed && !effectiveWorkflow.introCompleted && (
+          <IntroDiagnosticTopicSection
+            student={student}
+            introSession={introSessionDetails}
+            operationalMode={operationalMode}
+            reportedTopics={reportedTopics}
+            symptomSignals={symptomSignals}
+            topicIntelligence={topicIntelligence}
+            suggestedTopic={suggestedTopic}
+            suggestedSymptoms={suggestedSymptoms}
+            responseSignalBreakdown={responseSignalBreakdown}
+            recommendedStartingPhase={recommendedStartingPhase}
+            recommendedStartingReason={recommendedStartingReason}
+            secondarySignal={secondarySignal}
+          />
+        )}
+
+
+        {effectiveWorkflow?.assignmentAccepted && effectiveWorkflow?.introCompleted && !effectiveWorkflow.proposalSent && !effectiveWorkflow?.proposalAccepted && (
+          <>
+            <PreSessionIntelligenceSummary
+              reportedTopics={reportedTopics}
+              topicIntelligence={topicIntelligence}
+            />
+            <Button
+              className="w-full"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSelectedStudentId(student.id);
+                setSelectedStudentName(student.name);
+                setProposalOpen(true);
+              }}
+            >
+              Create & Send Proposal
+            </Button>
+          </>
+        )}
+
+        {effectiveWorkflow?.assignmentAccepted && effectiveWorkflow?.proposalSent && !effectiveWorkflow.proposalAccepted && (
+          <>
+            <PreSessionIntelligenceSummary
+              reportedTopics={reportedTopics}
+              topicIntelligence={topicIntelligence}
+            />
+            <p className="text-xs text-muted-foreground text-center">
+              Proposal sent. Waiting for parent acceptance to unlock systems.
+            </p>
+          </>
+        )}
+
+        {workflow?.proposalAccepted && !handoverVerificationActive && (
+          <>
+            <div className="pt-4 border-t border-border/60 space-y-3">
+              <p className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">Systems</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <Button
+                className="w-full"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setSelectedStudentId(student.id);
+                  setSelectedStudentName(student.name);
+                  setTopicConditioningDialogOpen(true);
+                }}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span>Topic Conditioning</span>
+                  {hasPendingTutorConfirmation ? (
+                    <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white">!</span>
+                  ) : null}
+                </span>
+              </Button>
+              <Button
+                className="w-full"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setSelectedStudentId(student.id);
+                  setSelectedStudentName(student.name);
+                  setTrackingDialogOpen(true);
+                }}
+              >
+                Tracking Systems
+              </Button>
+              <Button
+                className="w-full sm:col-span-2"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setSelectedStudentId(student.id);
+                  setSelectedStudentName(student.name);
+                  setCommunicationDialogOpen(true);
+                }}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span>Communication</span>
+                  {communicationUnreadCount > 0 ? (
+                    <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                      {communicationUnreadCount}
+                    </span>
+                  ) : null}
+                </span>
+              </Button>
+            </div>
+          </div>
+          </>
+        )}
+
+        {workflow?.proposalAccepted && handoverVerificationActive && (
+          <div className="pt-4 border-t border-border/60 space-y-2">
+            <p className="text-xs text-muted-foreground text-center">
+              Core training systems stay gated until the continuity check is completed. This keeps inherited topic-state intact while the new Specialist verifies where work should resume.
+            </p>
+          </div>
+        )}
+      </div>
+
+      <Dialog open={assignmentModalOpen} onOpenChange={setAssignmentModalOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Respond to Parent Assignment</DialogTitle>
+            <DialogDescription>
+              You can accept this assignment to start onboarding, or decline it so the parent can be rematched.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded-md border bg-muted/40 p-3 text-sm space-y-3">
+            <div>
+              <p className="font-medium text-foreground">Student: {student.name}</p>
+              <p className="text-muted-foreground mt-1">Parent: {student.parentInfo?.parent_full_name || "Unknown"}</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Grade</p>
+                <p className="mt-1 text-sm font-medium text-foreground">
+                  {student.grade ? formatTutorGradeLabel(student.grade) : "Grade pending"}
+                </p>
+              </div>
+              <div>
+                <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">School</p>
+                <p className="mt-1 text-sm font-medium text-foreground">
+                  {resolveStudentSchool(student) || "Not captured"}
+                </p>
+              </div>
+              <div>
+                <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Gender</p>
+                <p className="mt-1 text-sm font-medium text-foreground">
+                  {resolveStudentGender(student) || "Not captured"}
+                </p>
+              </div>
+            </div>
+          </div>
+          <PreSessionIntelligenceSummary
+            reportedTopics={reportedTopics}
+            topicIntelligence={topicIntelligence}
+            compact
+          />
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              variant="outline"
+              onClick={() => {
+                respondToAssignment.mutate("decline", {
+                  onSuccess: () => setAssignmentModalOpen(false),
+                });
+              }}
+              disabled={respondToAssignment.isPending}
+            >
+              {respondToAssignment.isPending ? "Saving..." : "Decline Assignment"}
+            </Button>
+            <Button
+              onClick={() => {
+                respondToAssignment.mutate("accept", {
+                  onSuccess: () => setAssignmentModalOpen(false),
+                });
+              }}
+              disabled={respondToAssignment.isPending}
+            >
+              {respondToAssignment.isPending ? "Saving..." : "Accept Assignment"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function HandoverVerificationSection({
+  studentId,
+  studentName,
+  session,
+  displayTopic,
+  displayPhase,
+  displayStability,
+  onMarkCompleted,
+  isMarkingCompleted,
+  completionError,
+}) {
+  const navigate = useNavigate();
+  const sessionStatus = String(session?.status || "");
+  const sessionConfirmed = ["confirmed", "ready", "live", "scheduled", "completed"].includes(sessionStatus);
+  const sessionLabel = session?.type === "handover" ? "continuity check" : "handover verification";
+  const sessionHeading =
+    sessionStatus === "completed"
+      ? sessionLabel
+      : `scheduled ${sessionLabel}`;
+  const latestVerification = session?.latestHandoverVerification || null;
+  const latestSummary = latestVerification?.summary || null;
+  const reDiagnosisRequired = !!latestSummary?.reDiagnosisRequired;
+  const handoverDimensions = Array.isArray(latestSummary?.dimensions) ? latestSummary.dimensions : [];
+  const breakdownDimensions = handoverDimensions.filter((dimension: any) => dimension?.state === "BREAKDOWN");
+  const unresolvedDimensions = handoverDimensions.filter((dimension: any) => dimension?.state === "UNRESOLVED");
+  const decisionEvidenceDimensions = reDiagnosisRequired
+    ? (breakdownDimensions.length > 0 ? breakdownDimensions : unresolvedDimensions)
+    : [];
+  const canMarkComplete = sessionConfirmed && !!latestSummary && !reDiagnosisRequired;
+  const [detailsCollapsed, setDetailsCollapsed] = useState(true);
+
+  return (
+    <div className="pt-4 border-t border-border/60 space-y-3">
+      <p className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">Specialist Handover Verification</p>
+
+      <div className="rounded-xl border border-primary/25 bg-primary/[0.07] px-4 py-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-2">
+            <p className="text-sm font-semibold text-foreground">Inherited training state is active for {studentName}.</p>
+            <p className="text-xs text-muted-foreground">
+              This student is not being re-onboarded. Use the continuity check to verify the carry-over topic-state before resuming standard training actions.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDetailsCollapsed((value) => !value)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2.5 py-1 text-xs font-medium text-foreground transition hover:bg-muted"
+            aria-expanded={!detailsCollapsed}
+            aria-label={detailsCollapsed ? "Show handover verification details" : "Hide handover verification details"}
+          >
+            {detailsCollapsed ? "Show details" : "Hide details"}
+            {detailsCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+          </button>
+        </div>
+      </div>
+
+      {!detailsCollapsed ? (
+        <div className="space-y-3">
+      <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 space-y-2">
+        <p className="text-[11px] font-medium text-foreground">Carry-Over State</p>
+        <p className="text-xs text-muted-foreground">
+          State inherited from the student's existing training record. It remains provisional until continuity is verified.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="rounded-lg border border-primary/15 bg-background/80 px-3 py-2">
+            <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Topic</p>
+            <p className="mt-1 text-sm font-medium text-foreground">{displayTopic}</p>
+          </div>
+          <div className="rounded-lg border border-primary/15 bg-background/80 px-3 py-2">
+            <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Phase</p>
+            <p className="mt-1 text-sm font-medium text-foreground">{displayPhase}</p>
+          </div>
+          <div className="rounded-lg border border-primary/15 bg-background/80 px-3 py-2">
+            <p className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Stability</p>
+            <p className="mt-1 text-sm font-medium text-foreground">{displayTopicStability(displayStability)}</p>
+            {topicStabilityConfirmationLabel(displayStability, displayPhase) ? (
+              <p className="mt-1 text-xs text-muted-foreground">{topicStabilityConfirmationLabel(displayStability, displayPhase)}</p>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      {session?.scheduled_time ? (
+        <div className="rounded-xl border border-primary/20 bg-muted/20 px-4 py-3 space-y-1">
+          <p className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">{sessionHeading}</p>
+          <p className="text-sm text-foreground">{new Date(session.scheduled_time).toLocaleString()}</p>
+          <p className="text-xs text-muted-foreground">Status: {sessionStatus || "pending"}</p>
+        </div>
+      ) : (
+        <div className="rounded-xl border border-primary/25 bg-primary/[0.07] px-4 py-3">
+          <p className="text-sm font-medium text-foreground">Waiting for parent schedule proposal.</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Once the parent proposes a time, confirm or adjust it here just like an intro booking.
+          </p>
+        </div>
+      )}
+
+      {latestSummary ? (
+        <div className={`rounded-xl border px-4 py-3 space-y-2 ${reDiagnosisRequired ? "border-primary/35 bg-primary/10" : "border-[rgba(255,240,240,0.14)] bg-[rgba(255,240,240,0.035)]"}`}>
           <p className="text-[11px] font-semibold text-foreground">Continuity Result</p>
           <p className="text-sm font-medium text-foreground">{latestSummary.verificationOutcomeLabel || "Verification submitted"}</p>
           {reDiagnosisRequired ? (
