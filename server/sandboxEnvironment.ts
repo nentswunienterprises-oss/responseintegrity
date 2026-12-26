@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
 import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
@@ -783,14 +783,15 @@ async function ensureTrajectory(input: {
       bankVersion: Number(bundle.trajectory.bank_version),
       behaviorModelVersion: bundle.truth.behavior_model_version,
     });
-    if (developmentPlanEligible && !hasSandboxDevelopmentPlan(bundle.truth.continuity_tags)) {
+    if (developmentPlanEligible && (!hasSandboxDevelopmentPlan(bundle.truth.continuity_tags) || !hasSandboxRecoveryContinuation(bundle.truth.continuity_tags))) {
       // Use the same trajectory/truth lock as rep issuance and submission.
       // Do not migrate halfway through a prescribed lesson.
       bundle = await withSandboxRepTransaction(pool, async (db) => {
         const locked = await db.query(selectSql + " FOR UPDATE OF t, truth", selectParams);
         if (!locked.rows[0]) throw httpError(409, "Sandbox curriculum migration could not reload the trajectory.");
         const current = bundleFromRow(locked.rows[0]);
-        if (hasSandboxDevelopmentPlan(current.truth.continuity_tags) ||
+        if ((hasSandboxDevelopmentPlan(current.truth.continuity_tags) &&
+             hasSandboxRecoveryContinuation(current.truth.continuity_tags)) ||
             !isSandboxDevelopmentPlanEligible({
               bankKey: current.trajectory.bank_key,
               bankVersion: Number(current.trajectory.bank_version),
@@ -805,35 +806,43 @@ async function ensureTrajectory(input: {
           [current.trajectory.id, current.trajectory.session_number],
         );
         if (issued.rows.length) return current;
-        const topicKey = sandboxTopicKey(current.trajectory.active_topic_key);
-        // Pass the ORIGINAL tags: pre-inserting the marker skips the migration
-        // helper's historical lesson-count branch. Condition-preserved lessons
-        // contribute experience independently of Specialist scoring accuracy.
-        let tags = [...current.truth.continuity_tags, SANDBOX_DEVELOPMENT_PLAN_V1];
-        if (topicKey) {
-          const completed = await db.query(
-            `SELECT COUNT(*)::int AS count
-               FROM public.specialist_sandbox_session_evaluations s
-              WHERE s.trajectory_id = $1 AND s.topic_key = $2 AND s.phase = $3
-                AND EXISTS (
-                  SELECT 1 FROM public.specialist_sandbox_rep_events r
-                   WHERE r.trajectory_id = s.trajectory_id AND r.session_number = s.session_number
-                     AND r.topic_key = s.topic_key AND r.phase = s.phase
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM public.specialist_sandbox_rep_events r
-                   WHERE r.trajectory_id = s.trajectory_id AND r.session_number = s.session_number
-                     AND r.topic_key = s.topic_key AND r.phase = s.phase
-                     AND r.condition_kept IS DISTINCT FROM true
-                )`,
-            [current.trajectory.id, topicKey, current.truth.canonical_phase],
-          );
-          tags = migrateSandboxDevelopmentTags({
-            tags: current.truth.continuity_tags,
-            topic: topicKey,
-            phase: current.truth.canonical_phase,
-            completedLessons: Number(completed.rows[0]?.count || 0),
-          });
+        const alreadyOnDevelopmentPlan = hasSandboxDevelopmentPlan(current.truth.continuity_tags);
+        let tags: string[];
+        if (alreadyOnDevelopmentPlan) {
+          // Existing V2 plans need the additive schedule version too. Do not
+          // reseed lesson history or rewrite any evidence during this upgrade.
+          tags = migrateSandboxRecoveryContinuationTags(current.truth.continuity_tags);
+        } else {
+          const topicKey = sandboxTopicKey(current.trajectory.active_topic_key);
+          // Pass the ORIGINAL tags: pre-inserting the marker skips the
+          // historical lesson-count branch. Condition-preserved lessons
+          // contribute experience independently of Specialist scoring accuracy.
+          tags = [...current.truth.continuity_tags, SANDBOX_DEVELOPMENT_PLAN_V1];
+          if (topicKey) {
+            const completed = await db.query(
+              `SELECT COUNT(*)::int AS count
+                 FROM public.specialist_sandbox_session_evaluations s
+                WHERE s.trajectory_id = $1 AND s.topic_key = $2 AND s.phase = $3
+                  AND EXISTS (
+                    SELECT 1 FROM public.specialist_sandbox_rep_events r
+                     WHERE r.trajectory_id = s.trajectory_id AND r.session_number = s.session_number
+                       AND r.topic_key = s.topic_key AND r.phase = s.phase
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM public.specialist_sandbox_rep_events r
+                     WHERE r.trajectory_id = s.trajectory_id AND r.session_number = s.session_number
+                       AND r.topic_key = s.topic_key AND r.phase = s.phase
+                       AND r.condition_kept IS DISTINCT FROM true
+                  )`,
+              [current.trajectory.id, topicKey, current.truth.canonical_phase],
+            );
+            tags = migrateSandboxDevelopmentTags({
+              tags: current.truth.continuity_tags,
+              topic: topicKey,
+              phase: current.truth.canonical_phase,
+              completedLessons: Number(completed.rows[0]?.count || 0),
+            });
+          }
         }
         await db.query(
           `UPDATE private.specialist_sandbox_trajectory_truth
