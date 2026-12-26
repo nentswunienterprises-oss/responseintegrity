@@ -159,6 +159,7 @@ test('incomplete or contaminated delivery cannot accumulate learning; topics rem
 test('legacy Preview trajectories can enter the adaptive curriculum without rewriting evidence',()=>{
  const migrated=migrateSandboxDevelopmentTags({tags:['existing-integrity-tag'],topic:'Functions and graphs',phase:'Clarity',completedLessons:8});
  assert.equal(hasSandboxDevelopmentPlan(migrated),true);
+ assert.ok(migrated.includes('sandbox-recovery-continuation:v1'));
  assert.equal(sandboxDevelopmentLessons(migrated,'Functions and graphs','Clarity'),8);
  assert.ok(migrated.includes('existing-integrity-tag'));
  assert.deepEqual(migrateSandboxDevelopmentTags({tags:migrated,topic:'Functions and graphs',phase:'Clarity',completedLessons:99}),migrated);

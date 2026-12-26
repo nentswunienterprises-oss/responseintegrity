@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1, hasSandboxDevelopmentPlan, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
 import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
@@ -35,7 +35,7 @@ import {
   type TrainingInterventionEvent,
   type TrainingPrerequisiteSentinelResult,
 } from "@shared/trainingEvidenceCapture";
-import { evaluateSandboxQualification, SANDBOX_QUALIFICATION_V1, SANDBOX_COVERAGE_TARGET_SESSIONS, SANDBOX_COVERAGE_ESCALATION_SESSIONS, sandboxTrainingOpportunityKey } from "@shared/sandboxQualificationPolicy";
+import { evaluateSandboxQualification, SANDBOX_QUALIFICATION_V1, SANDBOX_COVERAGE_TARGET_SESSIONS, SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS, sandboxTrainingOpportunityKey } from "@shared/sandboxQualificationPolicy";
 import { loadSandboxQualificationEvidence } from "./sandboxQualificationEvidence";
 import {
   compareSandboxTurn,
@@ -958,7 +958,9 @@ async function ensureTrajectory(input: {
     const profileCoverageDevelopment = developmentPlan &&
       isCapabilityProofPreview(process.env) &&
       input.tutorId === "b8448bbf-e01b-4f7b-bf6a-baf3ddb5d0bc";
-    const developmentTags = developmentPlan ? [SANDBOX_DEVELOPMENT_PLAN_V1] : [];
+      const developmentTags = developmentPlan
+        ? [SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1]
+        : [];
     let preferredProfiles: typeof SANDBOX_BEHAVIOR_PROFILE_IDS_V1[number][] | undefined;
     if (profileCoverageDevelopment) {
       const timeline = await loadSandboxQualificationEvidence(input, client);
@@ -1201,7 +1203,14 @@ async function selectSandboxTopicTrajectory(input: {
       canonical = {
         ...seed.state,
         previousTrajectoryClass: null,
-        continuityTags: hasSandboxDevelopmentPlan(jsonStringArray(row.continuity_tags)) ? [SANDBOX_DEVELOPMENT_PLAN_V1] : [],
+        continuityTags: hasSandboxDevelopmentPlan(jsonStringArray(row.continuity_tags))
+          ? [
+              SANDBOX_DEVELOPMENT_PLAN_V1,
+              ...(hasSandboxRecoveryContinuation(jsonStringArray(row.continuity_tags))
+                ? [SANDBOX_RECOVERY_CONTINUATION_V1]
+                : []),
+            ]
+          : [],
         recentOutcomeKeys: [],
         priorTracksDiverged: false,
       };
@@ -1605,7 +1614,7 @@ async function readinessFor(input: {
       developmentCoverageReady: qualification.developmentCoverageReady,
       developmentCoverageCompletedSessions: exposure.completedSessions,
       developmentCoverageTargetSessions: SANDBOX_COVERAGE_TARGET_SESSIONS,
-      developmentCoverageEscalationSessions: SANDBOX_COVERAGE_ESCALATION_SESSIONS,
+      developmentCoverageContinuationCheckpointSessions: SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS,
       qualificationReady: qualification.qualificationReady,
       qualifyingSessions: qualification.qualifyingSessions,
       requiredSessions: qualification.requiredSessions,
@@ -1734,10 +1743,14 @@ export async function getSandboxCapabilityReadiness(input: {
           else missingTimerStudents++;
         }
         const tags = Array.isArray(row.continuity_tags) ? row.continuity_tags.map(String) : [];
-        if (Number(row.behavior_model_version) !== 2 || !hasSandboxDevelopmentPlan(tags) || !row.trajectory_seed) continue;
+        if (Number(row.behavior_model_version) !== 2 || !hasSandboxDevelopmentPlan(tags) ||
+            !hasSandboxRecoveryContinuation(tags) || !row.trajectory_seed) continue;
         const phase = String(row.specialist_phase) as TopicPhase;
         const completedLessons = sandboxDevelopmentLessons(tags, sandboxTopicKey(String(row.active_topic_key)), phase);
-        if (sandboxDevelopmentRecoveryLesson({ seed: String(row.trajectory_seed), completedLessons })) {
+        if (sandboxDevelopmentRecoveryLesson({
+          seed: String(row.trajectory_seed), completedLessons,
+          recoveryCoverageUnmet: true,
+        })) {
           eligibleRecoveryStudents++;
           recoveryDistances.push(0);
         } else if (resolveSandboxBehaviorProfile(String(row.trajectory_seed)) === "fast_recovery") {
@@ -1997,16 +2010,19 @@ async function planNextRep(input: {
       developmentTopicKey,
       phase,
     );
-    // Route only to a V2 fast-recovery lesson already scheduled by the
-    // versioned curriculum. This changes neither the selected response class
-    // nor the evidence rules; it never creates a breakdown to fill a counter.
+    // When Recovery remains unmet, the versioned curriculum authors a
+    // contingency challenge on the next lesson for a fast-recovery trajectory.
+    // It preserves the breakdown → intermediate → supported arc and evidence
+    // rules; this never writes credit or changes another profile's conduct.
     const targetRecoveryOpportunity = developmentPlanEligible &&
+      hasSandboxRecoveryContinuation(input.bundle.truth.continuity_tags) &&
       !targetPrerequisiteOpportunity &&
       qualification?.sourceStatus === "available" &&
       recoveryRequirement != null && !recoveryRequirement.met &&
       sandboxDevelopmentRecoveryLesson({
         seed: input.bundle.truth.trajectory_seed,
         completedLessons: completedDevelopmentLessons,
+        recoveryCoverageUnmet: true,
       });
     let seenPrerequisiteOpportunityKeys: string[] = [];
     if (targetPrerequisiteOpportunity) {

@@ -35,7 +35,7 @@ import {
 } from "@/components/tutor/TrainingLiveDeliveryUi";
 import { ResponseSnapshotCard } from "@/components/tutor/ResponseSnapshotCard";
 import type { ResponseSnapshotV1 } from "@shared/responseSnapshot";
-import { SANDBOX_COVERAGE_ESCALATION_SESSIONS, SANDBOX_COVERAGE_TARGET_SESSIONS } from "@shared/sandboxQualificationPolicy";
+import { SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS, SANDBOX_COVERAGE_TARGET_SESSIONS } from "@shared/sandboxQualificationPolicy";
 import { sandboxRequiresPrerequisiteSentinel } from "@shared/sandboxPrerequisiteProbe";
 import { sandboxTargetedRediagnosisCopy } from "@shared/sandboxCompletionDirection";
 import { displayTopicStability, topicStabilityConfirmationLabel } from "@shared/topicStabilityPresentation";
@@ -117,7 +117,7 @@ type Readiness = {
     developmentCoverageReady: boolean;
     developmentCoverageCompletedSessions?: number;
     developmentCoverageTargetSessions?: number;
-    developmentCoverageEscalationSessions?: number;
+    developmentCoverageContinuationCheckpointSessions?: number;
     qualificationReady: boolean;
     qualifyingSessions: number;
     requiredSessions: number;
@@ -1664,16 +1664,16 @@ export default function SpecialistSandboxSimulation({
               typeof readiness.qualification.developmentCoverageCompletedSessions === "number" ? (
                 <div className="rounded-lg border bg-muted/20 p-3" role="status" data-testid="sandbox-runner-coverage-session-target">
                   <p className="text-sm font-semibold">
-                    Development coverage: {readiness.qualification.developmentCoverageCompletedSessions} completed sessions · aim {readiness.qualification.developmentCoverageTargetSessions || SANDBOX_COVERAGE_TARGET_SESSIONS} · route review at {readiness.qualification.developmentCoverageEscalationSessions || SANDBOX_COVERAGE_ESCALATION_SESSIONS}
+                    Development coverage: {readiness.qualification.developmentCoverageCompletedSessions} completed sessions · planning aim {readiness.qualification.developmentCoverageTargetSessions || SANDBOX_COVERAGE_TARGET_SESSIONS} · system routes continue through {readiness.qualification.developmentCoverageContinuationCheckpointSessions || SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS} and beyond as needed
                   </p>
-                  {readiness.qualification.developmentCoverageCompletedSessions >= (readiness.qualification.developmentCoverageEscalationSessions || SANDBOX_COVERAGE_ESCALATION_SESSIONS) ? (
-                    <Alert className="mt-2" variant="destructive">
+                  {readiness.qualification.developmentCoverageCompletedSessions >= (readiness.qualification.developmentCoverageContinuationCheckpointSessions || SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS) ? (
+                    <Alert className="mt-2">
                       <AlertDescription>
-                        Coverage remains incomplete at the 16-session review point. Pause generic repeats and ask your Territory Director to review the unmet slots and authored routes. Continue only through a documented route correction; preserve evidence and record the student's actual response.
+                        Coverage remains incomplete at the planning checkpoint. Continue the system-directed route for each unmet slot. Eligible authored lessons remain available; preserve evidence and record the student's actual response.
                       </AlertDescription>
                     </Alert>
                   ) : readiness.qualification.developmentCoverageCompletedSessions >= (readiness.qualification.developmentCoverageTargetSessions || SANDBOX_COVERAGE_TARGET_SESSIONS) ? (
-                    <p className="mt-1 text-xs text-muted-foreground">The planning aim has been reached. Follow the eligible authored route for each unmet slot; request a Territory Director review if coverage remains incomplete at the review point.</p>
+                    <p className="mt-1 text-xs text-muted-foreground">The planning aim has been reached. Follow the eligible authored route for each unmet slot; the system continues routing until valid coverage is established.</p>
                   ) : (
                     <p className="mt-1 text-xs text-muted-foreground">This is a planning signal, not a progress credit. Only distinct valid evidence completes a coverage slot.</p>
                   )}

@@ -27,8 +27,8 @@ export const SANDBOX_QUALIFICATION_V2 = {
 } as const;
 /** Operating target for V2 development coverage; this is not a qualification shortcut. */
 export const SANDBOX_COVERAGE_TARGET_SESSIONS = 14;
-export const SANDBOX_COVERAGE_ESCALATION_SESSIONS = 16;
-export type SandboxCoverageSessionStatus = "complete" | "within_target" | "target_passed" | "escalation_due";
+export const SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS = 16;
+export type SandboxCoverageSessionStatus = "complete" | "within_target" | "target_passed" | "system_continuation";
 export function getSandboxCoverageSessionStatus(input: {
   completedSessions: number;
   coverageComplete: boolean;
@@ -37,7 +37,7 @@ export function getSandboxCoverageSessionStatus(input: {
   const completedSessions = Number.isFinite(input.completedSessions)
     ? Math.max(0, Math.floor(input.completedSessions))
     : 0;
-  if (completedSessions >= SANDBOX_COVERAGE_ESCALATION_SESSIONS) return "escalation_due";
+  if (completedSessions >= SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS) return "system_continuation";
   if (completedSessions >= SANDBOX_COVERAGE_TARGET_SESSIONS) return "target_passed";
   return "within_target";
 }

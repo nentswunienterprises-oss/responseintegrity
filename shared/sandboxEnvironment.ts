@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1_BANK, hasSandboxDevelopmentPlan, sandboxDevelopmentCandidates, sandboxDevelopmentLessons, sandboxDevelopmentDraw, sandboxDevelopmentRecoveryLesson } from "./sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1_BANK, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, sandboxDevelopmentCandidates, sandboxDevelopmentLessons, sandboxDevelopmentDraw, sandboxDevelopmentRecoveryLesson } from "./sandboxDevelopmentPlan";
 import { PHASES, type TopicPhase, type TopicStability } from "./topicConditioningEngine";
 import { normalizeCapabilityProgressionState, type CapabilityStability, type ProgressionAuthority } from "./capabilityProgressionAuthority";
 import {
@@ -752,9 +752,15 @@ export function selectSandboxOutcome(input: {
       throw new Error("Sandbox development plan requires versioned, owned lesson context.");
     }
     const completedLessons = sandboxDevelopmentLessons(input.context.continuityTags!, input.context.developmentTopicKey, input.context.prescribedPhase);
+    const targetsRecovery = input.context.developmentCoverageTarget === "recovery" &&
+      input.context.behaviorModelVersion === 2 &&
+      hasSandboxRecoveryContinuation(input.context.continuityTags) &&
+      input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
+      input.context.developmentBankVersion === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankVersion;
     const planned = sandboxDevelopmentCandidates({
       seed: input.seed, candidates: plausible, phase: input.context.prescribedPhase,
       completedLessons,
+      recoveryCoverageUnmet: targetsRecovery,
       repIndex: input.context.developmentRepIndex!, previous: input.context.previousTrajectoryClass,
     });
     // Coverage may rank equivalent developmental scenes, never change the response class.
@@ -763,13 +769,10 @@ export function selectSandboxOutcome(input: {
       input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
       input.context.developmentBankVersion === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankVersion &&
       getTrainingPrerequisiteSentinelDefinition(input.context.prescribedPhase) !== null;
-    const targetsRecovery = input.context.developmentCoverageTarget === "recovery" &&
-      input.context.behaviorModelVersion === 2 &&
-      input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
-      input.context.developmentBankVersion === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankVersion;
     if (targetsRecovery && !sandboxDevelopmentRecoveryLesson({
       seed: input.seed,
       completedLessons,
+      recoveryCoverageUnmet: true,
     })) {
       throw new Error("Sandbox recovery coverage can only route to the existing authored recovery lesson; it cannot force a breakdown.");
     }
@@ -801,10 +804,10 @@ export function selectSandboxOutcome(input: {
       }
     }
     if (targetsRecovery) {
-      // Recovery is a session-level opportunity: the authored lesson must
-      // preserve its planned breakdown -> intermediate -> supported sequence.
-      // Prefer a fresh compatible scene within that already planned class;
-      // never add a class to the candidate set or manufacture a breakdown.
+      // Recovery is a session-level opportunity: an authored challenge lesson
+      // preserves breakdown -> intermediate -> supported. The versioned
+      // continuation schedule may author this arc on the next lesson while
+      // Recovery is unmet; it never changes another profile or grants credit.
       const recent = new Set(input.context.recentOutcomeKeys || []);
       const fresh = planned.filter((item) => !recent.has(item.key));
       const scenes = fresh.length ? fresh : planned;

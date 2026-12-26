@@ -5,6 +5,9 @@ import type { TopicPhase } from "./topicConditioningEngine";
 // Server-owned opt-in, persisted at trajectory creation. An absent marker is
 // historical selection, not permission to upgrade an existing learner.
 export const SANDBOX_DEVELOPMENT_PLAN_V1 = "sandbox-development-plan:v1";
+// Additive schedule extension. Existing V1 trajectory/evidence lineage remains
+// intact; migration opts future lessons into the unmet-Recovery contingency.
+export const SANDBOX_RECOVERY_CONTINUATION_V1 = "sandbox-recovery-continuation:v1";
 export const SANDBOX_DEVELOPMENT_PLAN_V1_BANK = {
   bankKey: "sandbox_stateful_environment",
   bankVersion: 4,
@@ -35,6 +38,10 @@ export function hasSandboxDevelopmentPlan(tags: readonly string[] = []): boolean
   return versions.includes(SANDBOX_DEVELOPMENT_PLAN_V1);
 }
 
+export function hasSandboxRecoveryContinuation(tags: readonly string[] = []): boolean {
+  return tags.includes(SANDBOX_RECOVERY_CONTINUATION_V1);
+}
+
 export function sandboxProfileDifficultyPhase(profile: SandboxBehaviorProfileId): TopicPhase | null {
   if (profile === "clarity_fragile") return "Clarity";
   if (profile === "reassurance_seeker") return "Structured Execution";
@@ -54,10 +61,11 @@ const isChallengeLesson = (completedLessons: number) => completedLessons === 0 |
 export function sandboxDevelopmentRecoveryLesson(input: {
   seed: string;
   completedLessons: number;
+  recoveryCoverageUnmet?: boolean;
 }): boolean {
   return resolveSandboxBehaviorProfile(input.seed) === "fast_recovery" &&
     Number.isSafeInteger(input.completedLessons) && input.completedLessons >= 0 &&
-    isChallengeLesson(input.completedLessons);
+    (input.recoveryCoverageUnmet === true || isChallengeLesson(input.completedLessons));
 }
 
 const lessonPrefix = (topic: string, phase: TopicPhase) =>
@@ -95,10 +103,11 @@ export function migrateSandboxDevelopmentTags(input: {
     return [...new Set([
       ...input.tags,
       SANDBOX_DEVELOPMENT_PLAN_V1,
+      SANDBOX_RECOVERY_CONTINUATION_V1,
       `${lessonPrefix(topicKey, input.phase)}${input.completedLessons}`,
     ])].sort();
   }
-  return [...new Set(input.tags)].sort();
+  return [...new Set([...input.tags, SANDBOX_RECOVERY_CONTINUATION_V1])].sort();
 }
 
 /** Experience advances only after a complete lesson with preserved conditions.
@@ -131,10 +140,12 @@ export function advanceSandboxDevelopment(input: {
  */
 export function sandboxDevelopmentClass(input: {
   seed: string; phase: TopicPhase; completedLessons: number; repIndex: number;
+  recoveryCoverageUnmet?: boolean;
   previous?: SandboxTrajectoryClass | null;
 }): SandboxTrajectoryClass {
   const profile = resolveSandboxBehaviorProfile(input.seed);
-  const challengeLesson = isChallengeLesson(input.completedLessons);
+  const challengeLesson = isChallengeLesson(input.completedLessons) ||
+    (profile === "fast_recovery" && input.recoveryCoverageUnmet === true);
   let desired: SandboxTrajectoryClass = "supported";
   if (challengeLesson) {
     if (sandboxProfileDifficultyPhase(profile) === input.phase && input.repIndex < 2) desired = "conditional";
@@ -149,7 +160,8 @@ export function sandboxDevelopmentClass(input: {
 
 export function sandboxDevelopmentCandidates(input: {
   seed: string; candidates: SandboxOutcomeDefinition[]; phase: TopicPhase;
-  completedLessons: number; repIndex: number; previous?: SandboxTrajectoryClass | null;
+  completedLessons: number; repIndex: number; recoveryCoverageUnmet?: boolean;
+  previous?: SandboxTrajectoryClass | null;
 }): SandboxOutcomeDefinition[] {
   const desired = sandboxDevelopmentClass(input);
   const candidates = input.candidates.filter(item => item.trajectoryClass === desired);

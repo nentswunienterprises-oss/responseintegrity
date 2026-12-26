@@ -1434,7 +1434,7 @@ test("projected V4 challenge positions expose distinct prerequisite checks witho
   }
 });
 
-test("Recovery coverage target can use only the preplanned fast-recovery sequence", () => {
+test("Recovery coverage target continues the authored fast-recovery sequence on the next lesson", () => {
   const seed = selectSandboxBehaviorProfileSeed({
     baseSeed: "coverage-recovery-target",
     existingSeeds: [],
@@ -1463,7 +1463,7 @@ test("Recovery coverage target can use only the preplanned fast-recovery sequenc
         sequenceNumber: developmentRepIndex + 1,
         previousTrajectoryClass: previous,
         behaviorModelVersion: 2,
-        continuityTags: ["sandbox-development-plan:v1"],
+        continuityTags: ["sandbox-development-plan:v1", "sandbox-recovery-continuation:v1"],
         developmentTopicKey: "fractions",
         developmentRepIndex,
         developmentCoverageTarget: "recovery",
@@ -1476,7 +1476,7 @@ test("Recovery coverage target can use only the preplanned fast-recovery sequenc
   });
   assert.deepEqual(selected, ["breakdown", "near_stable", "supported"]);
 
-  assert.throws(() => selectSandboxOutcome({
+  const continuation = selectSandboxOutcome({
     seed,
     outcomes: classes.map((trajectoryClass) => outcomeFor({
       setId: "clarity.identification",
@@ -1492,12 +1492,13 @@ test("Recovery coverage target can use only the preplanned fast-recovery sequenc
       repNumber: 1,
       sequenceNumber: 1,
       behaviorModelVersion: 2,
-      continuityTags: ["sandbox-development-plan:v1", "sandbox-development-lessons:fractions:Clarity:1"],
+      continuityTags: ["sandbox-development-plan:v1", "sandbox-recovery-continuation:v1", "sandbox-development-lessons:fractions:Clarity:1"],
       developmentTopicKey: "fractions",
       developmentRepIndex: 0,
       developmentCoverageTarget: "recovery",
       developmentBankKey: "sandbox_stateful_environment",
       developmentBankVersion: 4,
     },
-  }), /cannot force a breakdown/);
+  });
+  assert.equal(continuation.trajectoryClass, "breakdown");
 });
