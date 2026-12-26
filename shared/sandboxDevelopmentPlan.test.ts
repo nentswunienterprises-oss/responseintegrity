@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentRecoveryLesson } from './sandboxDevelopmentPlan';
+import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, SANDBOX_RECOVERY_CONTINUATION_V1, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentRecoveryLesson } from './sandboxDevelopmentPlan';
 import { resolveSandboxBehaviorProfile, SANDBOX_BEHAVIOR_PROFILE_IDS_V1, selectSandboxBehaviorProfileSeed } from './sandboxBehaviorProfiles';
 import { selectSandboxOutcome, evaluateSandboxCompletedSession, nextSandboxContinuityState, compareSandboxTurn, type SandboxOutcomeDefinition, type SandboxCompletedTurn } from './sandboxEnvironment';
 import { getDrillSchemaDefinition, getFieldDefinitionsForRep, getEvidenceSelectionIdentity, resolveEvidenceSelection } from './responseIntegrityDrillRegistry';
@@ -163,6 +163,16 @@ test('legacy Preview trajectories can enter the adaptive curriculum without rewr
  assert.equal(sandboxDevelopmentLessons(migrated,'Functions and graphs','Clarity'),8);
  assert.ok(migrated.includes('existing-integrity-tag'));
  assert.deepEqual(migrateSandboxDevelopmentTags({tags:migrated,topic:'Functions and graphs',phase:'Clarity',completedLessons:99}),migrated);
+});
+
+test('existing development-plan trajectories receive the additive recovery schedule without changing lesson history',()=>{
+ const tags=[marker,'existing-integrity-tag','sandbox-development-lessons:fractions:Time Pressure Stability:12'];
+ const migrated=migrateSandboxRecoveryContinuationTags(tags);
+ assert.ok(migrated.includes(SANDBOX_RECOVERY_CONTINUATION_V1));
+ assert.equal(sandboxDevelopmentLessons(migrated,'fractions','Time Pressure Stability'),12);
+ assert.ok(migrated.includes('existing-integrity-tag'));
+ assert.deepEqual(migrateSandboxRecoveryContinuationTags(migrated),migrated);
+ assert.deepEqual(migrateSandboxRecoveryContinuationTags(['legacy-tag']),['legacy-tag']);
 });
 
 test('planned conduct does not award accurate observations or conceal an error',()=>{
