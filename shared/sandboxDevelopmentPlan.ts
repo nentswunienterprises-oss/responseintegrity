@@ -110,6 +110,14 @@ export function migrateSandboxDevelopmentTags(input: {
   return [...new Set([...input.tags, SANDBOX_RECOVERY_CONTINUATION_V1])].sort();
 }
 
+/** Add the Recovery continuation version to an already migrated V2 plan.
+ * This is a metadata-only schedule migration; it never changes lesson counts
+ * or existing evidence. */
+export function migrateSandboxRecoveryContinuationTags(tags: readonly string[] = []): string[] {
+  if (!hasSandboxDevelopmentPlan(tags)) return [...new Set(tags)].sort();
+  return [...new Set([...tags, SANDBOX_RECOVERY_CONTINUATION_V1])].sort();
+}
+
 /** Experience advances only after a complete lesson with preserved conditions.
  * Observation accuracy is graded separately; it cannot rewrite learner conduct.
  */
