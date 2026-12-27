@@ -1352,6 +1352,7 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
       const tutorId = requireTutor(req, res); if (!tutorId) return;
       const studentId = String(req.query.studentId || "").trim();
       const topic = String(req.query.topic || "").trim();
+      const scheduledSessionId = String(req.query.scheduledSessionId || "").trim() || null;
       if (!studentId || !topic) return res.status(400).json({ message: "Student and topic are required." });
       const authority = await loadParentDiagnosisAuthority({ studentId, tutorId, topic });
       if (!authority) return res.status(409).json({ message: "The current parent-reported topic symptoms and starting recommendation could not be found. Refresh the student record before starting diagnosis." });
@@ -1367,6 +1368,50 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
       const pendingHistory = pendingRun
         ? parseJsonValue<DiagnosisProbeResult[]>(pendingRun.probe_history, [])
         : [];
+      // A completed diagnosis can be saved by the server while its HTTP response
+      // is still pending in the browser. After refresh, the client must restore
+      // that same booking's completed result instead of starting an empty run.
+      const completedResult = scheduledSessionId
+        ? await pool.query(`SELECT id, decision, session_context, activity_kind, scheduled_session_id, probe_history
+            FROM ${RUN_TABLE}
+            WHERE tutor_id::text=$1 AND student_id::text=$2 AND lower(topic)=lower($3)
+              AND status='completed' AND scheduled_session_id=$4
+            ORDER BY completed_at DESC NULLS LAST, updated_at DESC LIMIT 1`,
+            [tutorId, studentId, topic, scheduledSessionId])
+        : { rows: [] as any[] };
+      const completedRun = completedResult.rows[0];
+      const emptyPendingRunForSameBooking = Boolean(
+        pendingRun &&
+        scheduledSessionId &&
+        String(pendingRun.scheduled_session_id || "") === scheduledSessionId &&
+        pendingHistory.length === 0,
+      );
+      const canRestoreCompletedRun = Boolean(
+        completedRun &&
+        sameParentDiagnosisAuthority(completedRun.decision, authority) &&
+        (!pendingRun || parentReportChanged || emptyPendingRunForSameBooking),
+      );
+      if (canRestoreCompletedRun) {
+        if (emptyPendingRunForSameBooking) {
+          await pool.query(`UPDATE ${RUN_TABLE} SET status='superseded', updated_at=NOW()
+            WHERE id=$1 AND status IN ('in_progress','blocked') AND probe_history='[]'::jsonb`,
+            [pendingRun.id]);
+        }
+        const completedHistory = parseJsonValue<DiagnosisProbeResult[]>(completedRun.probe_history, []);
+        return res.json({
+          runId: completedRun.id,
+          sessionContextKind: diagnosisSessionKindForPendingRun({
+            decision: parseJsonValue(completedRun.decision, null),
+            historyLength: completedHistory.length,
+            scheduledSessionId: completedRun.scheduled_session_id || null,
+            sessionContext: completedRun.session_context,
+          }),
+          activityKind: completedRun.activity_kind || null,
+          startingPhase: authority.startingPhase,
+          topicSymptoms: authority.symptoms,
+          parentReportChanged: false,
+        });
+      }
       const pendingSessionContextKind = pendingRun && !parentReportChanged
         ? diagnosisSessionKindForPendingRun({
             decision: parseJsonValue(pendingRun.decision, null),
