@@ -99,3 +99,19 @@ test("server supersedes unfinished diagnoses when parent-reported symptoms or st
   assert.match(routes, /status='superseded'/);
   assert.match(routes, /parentReportAuthority/);
 });
+
+test("a refresh restores a completed diagnosis for the same booking instead of creating an empty run", () => {
+  assert.match(
+    runnerSource,
+    /evidence-complete-diagnosis\/pending\?studentId=.*scheduledSessionId=\$\{encodeURIComponent\(scheduledSessionId \|\| ""\)\}/,
+  );
+  const routes = readFileSync(
+    new URL("./evidenceCompleteDiagnosisRoutes.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(routes, /status='completed' AND scheduled_session_id=\$4/);
+  assert.match(routes, /sameParentDiagnosisAuthority\(completedRun\.decision, authority\)/);
+  assert.match(routes, /emptyPendingRunForSameBooking/);
+  assert.match(routes, /WHERE id=\$1 AND status IN \('in_progress','blocked'\) AND probe_history='\[\]'::jsonb/);
+  assert.match(routes, /runId: completedRun\.id/);
+});
