@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
+  applyMigrationGroup,
+  migrationTransactionGroups,
   assertProductionDatabaseTarget,
   loadProductionMigrationAuthority,
   selectManagedMigrations,
@@ -15,7 +17,7 @@ test("production DB authority locks the verified The Hub baseline", () => {
   assert.equal(result.authority.productionProjectRef, "yzcnavucvwgmulcxgxvw");
   assert.equal(result.authority.baseline.commit, "a8c1aab29b230ce523c0353cfcc4eb4b1ae07627");
   assert.equal(result.baselineCount, 15);
-  assert.equal(result.managedCount, 32);
+  assert.equal(result.managedCount, 33);
   assert.deepEqual(result.authority.previewOnlyMigrations?.map((migration) => migration.path), [
     "migrations/20261011_practicals_shared_video_benchmarks_v1.sql",
     "migrations/20261110_practicals_shared_video_benchmarks_v1_preview_compat.sql",
@@ -58,6 +60,7 @@ test("production DB authority locks the verified The Hub baseline", () => {
         "migrations/2026-12-08_emergency_td_onboarding_files.sql",
         "migrations/20261209083000_sandbox_rep_prescriptions.sql",
         "migrations/20261218_practicals_service_readiness_production_v1.sql",
+        "migrations/20261227_parent_qualification_part3_null_guard.sql",
     ],
   );
 });
@@ -132,7 +135,10 @@ test("production apply batches are explicit and exclude unrelated pending migrat
     "migrations/20261115144000_sandbox_diagnosis_bank_v2_activate.sql",
   ]);
   assert.deepEqual(part3.map((item) => item.path), [
+    "migrations/20261110100000_parent_qualification_assessment.sql",
+    "migrations/20261110101000_enforce_four_part_parent_qualification.sql",
     "migrations/20261116110000_enforce_part3_understanding_rubric.sql",
+    "migrations/20261227_parent_qualification_part3_null_guard.sql",
   ]);
   assert.deepEqual(sessionNotifications.map((item) => item.path), [
     "migrations/20261202_resolve_scheduled_session_action_notifications.sql",
@@ -178,4 +184,29 @@ test("V4 production activation is separately guarded and preserves the V1 bank",
   assert.match(activation, /set active=false,[\s\S]*?bank_version=1 and active=true/);
   assert.match(activation, /retired_at=coalesce\(retired_at, now\(\)\)/);
   assert.match(activation, /activationStatus','superseded','runtimeEligible',false/);
+});
+
+
+test("qualification migrations and ledger writes commit together or roll back together", async () => {
+  const selected = selectManagedMigrations(loadProductionMigrationAuthority(), "parent_qualification_part3_understanding");
+  assert.deepEqual(migrationTransactionGroups("parent_qualification_part3_understanding", selected), [selected]);
+  assert.deepEqual(migrationTransactionGroups("other_batch", selected), selected.map(item => [item]));
+  for (const failLast of [false, true]) {
+    const commands: string[] = [];
+    const client = { query: async (sql: string) => {
+      commands.push(sql);
+      if (failLast && sql.startsWith("-- Fail closed")) throw new Error("simulated corrective migration failure");
+    } } as any;
+    const result = applyMigrationGroup(client, selected, "test-commit", "test-actor");
+    if (failLast) {
+      await assert.rejects(result, /simulated corrective migration failure/);
+      assert.equal(commands.at(-1), "rollback");
+      assert.ok(!commands.includes("commit"));
+    } else {
+      await result;
+      assert.equal(commands.at(-1), "commit");
+      assert.equal(commands.filter(s => s.startsWith("insert into private.ri_production_schema_migrations")).length, 4);
+    }
+    assert.equal(commands.filter(s => s === "begin").length, 1);
+  }
 });
