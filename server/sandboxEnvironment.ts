@@ -961,20 +961,18 @@ async function ensureTrajectory(input: {
       [input.tutorAssignmentId, input.tutorId, input.bank.bankKey,
        input.bank.bankVersion, trajectory.id],
     );
-    // V4 was accepted against the adaptive curriculum. New V4 trajectories in
-    // every environment use its deterministic, phase-aware synthetic conduct.
-    // Profile breadth targeting still belongs only to controlled Preview.
+    // V4 uses deterministic, phase-aware synthetic conduct in every environment.
+    // Coverage targeting uses only this Specialist assignment's persisted ledger
+    // and trajectory seeds, so each account routes toward its own unmet slots.
     const developmentPlan = isSandboxDevelopmentPlanEligible({
       bankKey: input.bank.bankKey,
       bankVersion: input.bank.bankVersion,
       behaviorModelVersion: 2,
     });
-    const profileCoverageDevelopment = developmentPlan &&
-      isCapabilityProofPreview(process.env) &&
-      input.tutorId === "b8448bbf-e01b-4f7b-bf6a-baf3ddb5d0bc";
-      const developmentTags = developmentPlan
-        ? [SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1]
-        : [];
+    const profileCoverageDevelopment = developmentPlan;
+    const developmentTags = developmentPlan
+      ? [SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1]
+      : [];
     let preferredProfiles: typeof SANDBOX_BEHAVIOR_PROFILE_IDS_V1[number][] | undefined;
     if (profileCoverageDevelopment) {
       const timeline = await loadSandboxQualificationEvidence(input, client);
