@@ -419,6 +419,45 @@ async function plan() {
   }
 }
 
+export function migrationTransactionGroups(batchName: string, pending: ManagedMigration[]) {
+  if (!pending.length) return [];
+  return batchName === "parent_qualification_part3_understanding"
+    ? [pending]
+    : pending.map((item) => [item]);
+}
+
+export async function applyMigrationGroup(
+  client: Pick<Client, "query">,
+  group: ManagedMigration[],
+  sourceCommit: string,
+  actor: string,
+) {
+  const statements = group.map((item) => {
+    const content = readMigration(item.path);
+    const sql = content.toString("utf8");
+    assertNoForbiddenSql(item.path, sql);
+    assertTransactionCompatible(item.path, sql);
+    return { item, sql, record: migrationRecord(item.path, content, sourceCommit, "migration") };
+  });
+  await client.query("begin");
+  try {
+    for (const { item, sql, record } of statements) {
+      console.log("[DB AUTHORITY] applying: " + item.path + " [" + item.risk + "]");
+      await client.query(sql);
+      await client.query(
+        "insert into " + LEDGER_TABLE +
+          " (migration_path, sha256, source_commit, kind, sql_bytes, applied_by) " +
+          "values ($1,$2,$3,'migration',$4,$5)",
+        [record.path, record.sha256, sourceCommit, record.bytes, actor],
+      );
+    }
+    await client.query("commit");
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  }
+}
+
 async function apply() {
   const verification = verifyProductionMigrationAuthority();
   const authority = verification.authority;
@@ -455,36 +494,18 @@ async function apply() {
       await bootstrapLedger(client, authority, actor);
     }
 
-    let ledger = await verifyLedgerAgainstFiles(client, authority);
-    for (const item of selected) {
-      const content = readMigration(item.path);
-      const record = migrationRecord(item.path, content, sourceCommit, "migration");
-      if (ledger.has(item.path)) {
-        console.log("[DB AUTHORITY] already applied: " + item.path);
-        continue;
-      }
-
-      const sql = content.toString("utf8");
-      assertNoForbiddenSql(item.path, sql);
-      assertTransactionCompatible(item.path, sql);
-      console.log("[DB AUTHORITY] applying: " + item.path + " [" + item.risk + "]");
-
-      await client.query("begin");
-      try {
-        await client.query(sql);
-        await client.query(
-          "insert into " +
-            LEDGER_TABLE +
-            " (migration_path, sha256, source_commit, kind, sql_bytes, applied_by) " +
-            "values ($1,$2,$3,'migration',$4,$5)",
-          [record.path, record.sha256, sourceCommit, record.bytes, actor],
-        );
-        await client.query("commit");
-      } catch (error) {
-        await client.query("rollback");
-        throw error;
-      }
-      ledger = await verifyLedgerAgainstFiles(client, authority);
+    const ledger = await verifyLedgerAgainstFiles(client, authority);
+    const pending = selected.filter((item) => {
+      if (!ledger.has(item.path)) return true;
+      console.log("[DB AUTHORITY] already applied: " + item.path);
+      return false;
+    });
+    // Qualification prerequisites and the corrected guard must become visible together.
+    // Other named batches retain their existing per-migration transaction behavior.
+    const groups = migrationTransactionGroups(batchName, pending);
+    for (const group of groups) {
+      await applyMigrationGroup(client, group, sourceCommit, actor);
+      await verifyLedgerAgainstFiles(client, authority);
     }
 
     console.log("[DB AUTHORITY] The Hub production migration authority is current.");
