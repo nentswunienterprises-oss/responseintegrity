@@ -5,6 +5,9 @@ import type { TopicPhase } from "./topicConditioningEngine";
 // Server-owned opt-in, persisted at trajectory creation. An absent marker is
 // historical selection, not permission to upgrade an existing learner.
 export const SANDBOX_DEVELOPMENT_PLAN_V1 = "sandbox-development-plan:v1";
+// Additive schedule extension. Existing V1 trajectory/evidence lineage remains
+// intact; migration opts future lessons into the unmet-Recovery contingency.
+export const SANDBOX_RECOVERY_CONTINUATION_V1 = "sandbox-recovery-continuation:v1";
 export const SANDBOX_DEVELOPMENT_PLAN_V1_BANK = {
   bankKey: "sandbox_stateful_environment",
   bankVersion: 4,
@@ -35,11 +38,44 @@ export function hasSandboxDevelopmentPlan(tags: readonly string[] = []): boolean
   return versions.includes(SANDBOX_DEVELOPMENT_PLAN_V1);
 }
 
+export function hasSandboxRecoveryContinuation(tags: readonly string[] = []): boolean {
+  return tags.includes(SANDBOX_RECOVERY_CONTINUATION_V1);
+}
+
+/** New recovery schedules for existing plans are enabled in controlled Proof only.
+ * Legacy-to-development-plan migration keeps its existing behavior everywhere. */
+export function shouldMigrateSandboxDevelopmentTags(
+  tags: readonly string[] = [],
+  proofPreview = false,
+): boolean {
+  if (!hasSandboxDevelopmentPlan(tags)) return true;
+  return proofPreview && !hasSandboxRecoveryContinuation(tags);
+}
+
 export function sandboxProfileDifficultyPhase(profile: SandboxBehaviorProfileId): TopicPhase | null {
   if (profile === "clarity_fragile") return "Clarity";
   if (profile === "reassurance_seeker") return "Structured Execution";
   if (profile === "pressure_fragile") return "Time Pressure Stability";
   return null;
+}
+
+const isChallengeLesson = (completedLessons: number) => completedLessons === 0 ||
+  (completedLessons >= 6 && completedLessons % 6 === 0);
+
+/**
+ * The V2 fast-recovery profile already has a versioned, natural challenge arc
+ * at the start of a phase and every sixth completed lesson: breakdown, an
+ * intermediate response, then supported execution. Coverage may route a
+ * Specialist to this existing arc, but may not create or force one elsewhere.
+ */
+export function sandboxDevelopmentRecoveryLesson(input: {
+  seed: string;
+  completedLessons: number;
+  recoveryCoverageUnmet?: boolean;
+}): boolean {
+  return resolveSandboxBehaviorProfile(input.seed) === "fast_recovery" &&
+    Number.isSafeInteger(input.completedLessons) && input.completedLessons >= 0 &&
+    (input.recoveryCoverageUnmet === true || isChallengeLesson(input.completedLessons));
 }
 
 const lessonPrefix = (topic: string, phase: TopicPhase) =>
@@ -77,10 +113,19 @@ export function migrateSandboxDevelopmentTags(input: {
     return [...new Set([
       ...input.tags,
       SANDBOX_DEVELOPMENT_PLAN_V1,
+      SANDBOX_RECOVERY_CONTINUATION_V1,
       `${lessonPrefix(topicKey, input.phase)}${input.completedLessons}`,
     ])].sort();
   }
-  return [...new Set(input.tags)].sort();
+  return [...new Set([...input.tags, SANDBOX_RECOVERY_CONTINUATION_V1])].sort();
+}
+
+/** Add the Recovery continuation version to an already migrated V2 plan.
+ * This is a metadata-only schedule migration; it never changes lesson counts
+ * or existing evidence. */
+export function migrateSandboxRecoveryContinuationTags(tags: readonly string[] = []): string[] {
+  if (!hasSandboxDevelopmentPlan(tags)) return [...new Set(tags)].sort();
+  return [...new Set([...tags, SANDBOX_RECOVERY_CONTINUATION_V1])].sort();
 }
 
 /** Experience advances only after a complete lesson with preserved conditions.
@@ -113,11 +158,12 @@ export function advanceSandboxDevelopment(input: {
  */
 export function sandboxDevelopmentClass(input: {
   seed: string; phase: TopicPhase; completedLessons: number; repIndex: number;
+  recoveryCoverageUnmet?: boolean;
   previous?: SandboxTrajectoryClass | null;
 }): SandboxTrajectoryClass {
   const profile = resolveSandboxBehaviorProfile(input.seed);
-  const challengeLesson = input.completedLessons === 0 ||
-    (input.completedLessons >= 6 && input.completedLessons % 6 === 0);
+  const challengeLesson = isChallengeLesson(input.completedLessons) ||
+    (profile === "fast_recovery" && input.recoveryCoverageUnmet === true);
   let desired: SandboxTrajectoryClass = "supported";
   if (challengeLesson) {
     if (sandboxProfileDifficultyPhase(profile) === input.phase && input.repIndex < 2) desired = "conditional";
@@ -132,7 +178,8 @@ export function sandboxDevelopmentClass(input: {
 
 export function sandboxDevelopmentCandidates(input: {
   seed: string; candidates: SandboxOutcomeDefinition[]; phase: TopicPhase;
-  completedLessons: number; repIndex: number; previous?: SandboxTrajectoryClass | null;
+  completedLessons: number; repIndex: number; recoveryCoverageUnmet?: boolean;
+  previous?: SandboxTrajectoryClass | null;
 }): SandboxOutcomeDefinition[] {
   const desired = sandboxDevelopmentClass(input);
   const candidates = input.candidates.filter(item => item.trajectoryClass === desired);
@@ -156,4 +203,34 @@ export function sandboxDevelopmentDraw(value: string): number {
   hash ^= hash >>> 13; hash = Math.imul(hash, 0xc2b2ae35);
   hash ^= hash >>> 16;
   return ((hash >>> 0) + 0.5) / 0x100000000;
+}
+
+/**
+ * Roster capacity is not earned coverage and is never a forecast of the next
+ * rep. The only V1 profile with an authored developmental breakdown schedule
+ * outside Clarity is fast_recovery. Keep its identity private on the server.
+ * Existing students are never reseeded to repair a roster deficit.
+ */
+export type SandboxPrerequisiteRosterCapacity =
+  "established" | "uninitialized_student" | "additional_student_required" | "unavailable";
+
+export function sandboxPrerequisiteRosterCapacity(input: {
+  activeSeeds: readonly string[];
+  uninitializedStudents: number;
+}): Exclude<SandboxPrerequisiteRosterCapacity, "unavailable"> {
+  if (input.activeSeeds.some(seed => resolveSandboxBehaviorProfile(seed) === "fast_recovery")) {
+    return "established";
+  }
+  return input.uninitializedStudents > 0 ? "uninitialized_student" : "additional_student_required";
+}
+
+/** First allocation reserves the missing authentic challenge profile. This is
+ * independent of Specialist scoring and only applies before a seed is issued. */
+export function sandboxPrerequisiteAllocationPreference(input: {
+  activeSeeds: readonly string[];
+  otherwisePreferred?: readonly SandboxBehaviorProfileId[];
+}): readonly SandboxBehaviorProfileId[] | undefined {
+  return sandboxPrerequisiteRosterCapacity({ activeSeeds: input.activeSeeds, uninitializedStudents: 0 }) === "established"
+    ? input.otherwisePreferred
+    : ["fast_recovery"];
 }

@@ -35,6 +35,7 @@ import {
 } from "@/components/tutor/TrainingLiveDeliveryUi";
 import { ResponseSnapshotCard } from "@/components/tutor/ResponseSnapshotCard";
 import type { ResponseSnapshotV1 } from "@shared/responseSnapshot";
+import { SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS, SANDBOX_COVERAGE_TARGET_SESSIONS } from "@shared/sandboxQualificationPolicy";
 import { sandboxRequiresPrerequisiteSentinel } from "@shared/sandboxPrerequisiteProbe";
 import { sandboxTargetedRediagnosisCopy } from "@shared/sandboxCompletionDirection";
 import { displayTopicStability, topicStabilityConfirmationLabel } from "@shared/topicStabilityPresentation";
@@ -114,6 +115,9 @@ type Readiness = {
     policyVersion: number;
     activated: boolean;
     developmentCoverageReady: boolean;
+    developmentCoverageCompletedSessions?: number;
+    developmentCoverageTargetSessions?: number;
+    developmentCoverageContinuationCheckpointSessions?: number;
     qualificationReady: boolean;
     qualifyingSessions: number;
     requiredSessions: number;
@@ -1656,6 +1660,25 @@ export default function SpecialistSandboxSimulation({
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
+              {!readiness.qualification.developmentCoverageReady &&
+              typeof readiness.qualification.developmentCoverageCompletedSessions === "number" ? (
+                <div className="rounded-lg border bg-muted/20 p-3" role="status" data-testid="sandbox-runner-coverage-session-target">
+                  <p className="text-sm font-semibold">
+                    Development coverage: {readiness.qualification.developmentCoverageCompletedSessions} completed sessions · planning aim {readiness.qualification.developmentCoverageTargetSessions || SANDBOX_COVERAGE_TARGET_SESSIONS} · system routes continue through {readiness.qualification.developmentCoverageContinuationCheckpointSessions || SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS} and beyond as needed
+                  </p>
+                  {readiness.qualification.developmentCoverageCompletedSessions >= (readiness.qualification.developmentCoverageContinuationCheckpointSessions || SANDBOX_COVERAGE_CONTINUATION_CHECKPOINT_SESSIONS) ? (
+                    <Alert className="mt-2">
+                      <AlertDescription>
+                        Coverage remains incomplete at the planning checkpoint. Continue the system-directed route for each unmet slot. Eligible authored lessons remain available; preserve evidence and record the student's actual response.
+                      </AlertDescription>
+                    </Alert>
+                  ) : readiness.qualification.developmentCoverageCompletedSessions >= (readiness.qualification.developmentCoverageTargetSessions || SANDBOX_COVERAGE_TARGET_SESSIONS) ? (
+                    <p className="mt-1 text-xs text-muted-foreground">The planning aim has been reached. Follow the eligible authored route for each unmet slot; the system continues routing until valid coverage is established.</p>
+                  ) : (
+                    <p className="mt-1 text-xs text-muted-foreground">This is a planning signal, not a progress credit. Only distinct valid evidence completes a coverage slot.</p>
+                  )}
+                </div>
+              ) : null}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 p-3">
                 <div>
                   <p className="text-sm font-semibold">

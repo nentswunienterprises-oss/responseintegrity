@@ -50,6 +50,19 @@ export type CapabilityReadiness = {
     developmentCoverageReady: boolean;
     qualificationReady: boolean;
     sourceStatus?: "available" | "unavailable";
+    prerequisiteRouteAvailability?: {
+      status: "available" | "unavailable";
+      bookedTrainingStudents: number;
+      eligiblePhaseStudents: number;
+      missingTimerStudents: number;
+      rosterCapacity?: "established" | "uninitialized_student" | "additional_student_required" | "unavailable";
+    };
+    recoveryRouteAvailability?: {
+      status: "available" | "unavailable";
+      bookedTrainingStudents: number;
+      eligibleRecoveryStudents: number;
+      lessonsUntilNextAuthoredRoute: number | null;
+    };
     qualifyingSessions: number;
     requiredSessions: number | null;
     phaseCounts: Record<string, number>;
@@ -547,6 +560,8 @@ export function SandboxReadinessAssessmentCard({
                         .filter((requirement) => requirement.category === category)
                         .map((requirement) => {
                           const guidance = getSandboxCoverageGuidance(requirement.key, requirement.category, requirement.label);
+                          const routes = requirement.key === "situation:prerequisite" && !requirement.met ? qualification?.prerequisiteRouteAvailability : undefined;
+                          const recoveryRoutes = requirement.key === "situation:recovery" && !requirement.met ? qualification?.recoveryRouteAvailability : undefined;
                           return (
                             <div key={requirement.key} className="rounded-md border bg-muted/20 px-3 py-2 text-xs">
                               <div className="flex items-center justify-between gap-2">
@@ -564,6 +579,20 @@ export function SandboxReadinessAssessmentCard({
                                 </p>
                               ) : null}
                               <div className="mt-3 space-y-2 border-t pt-2">
+                                {routes ? <p role="status"><span className="font-semibold">Training route availability:</span>{" "}
+                                  {routes.status === "unavailable" ? "Unable to verify routes; investigate source access."
+                                    : `${routes.eligiblePhaseStudents} of ${routes.bookedTrainingStudents} booked trajectories have an eligible Training phase and required timer. ${routes.missingTimerStudents} missing timer. This does not predict a prerequisite check.`}
+                                </p> : null}
+                                {routes?.rosterCapacity === "additional_student_required" ? <p><span className="font-semibold">Roster capacity:</span> Existing students lack developmental diversity. COO: provision one fresh Sandbox account through the governed fresh-account action. TD: request this correction; do not alter existing student evidence.</p>
+                                  : routes?.rosterCapacity === "uninitialized_student" ? <p><span className="font-semibold">Roster capacity:</span> An assigned synthetic student has not initialized V4 development. Complete its normal onboarding and Diagnosis before requesting another account.</p>
+                                  : routes?.rosterCapacity === "unavailable" ? <p><span className="font-semibold">Roster capacity:</span> Unable to verify roster capacity; investigate source access.</p> : null}
+                                {recoveryRoutes ? <p role="status"><span className="font-semibold">Recovery route availability:</span>{" "}
+                                  {recoveryRoutes.status === "unavailable" ? "Unable to verify assigned routes; investigate source access."
+                                    : recoveryRoutes.eligibleRecoveryStudents > 0 ? `${recoveryRoutes.eligibleRecoveryStudents} booked student(s) have an eligible authored Recovery lesson. Follow the assigned lesson; only validated saved evidence counts.`
+                                      : recoveryRoutes.lessonsUntilNextAuthoredRoute != null ? `No route is eligible in the current lesson. The nearest booked authored route is scheduled after ${recoveryRoutes.lessonsUntilNextAuthoredRoute} completed lesson(s); do not induce a breakdown.`
+                                        : recoveryRoutes.bookedTrainingStudents === 0 ? "No active booked Training route is available; investigate assignment and booking availability."
+                                          : "No currently booked student has an authored Recovery route; ask the TD to review route allocation. Do not repeat generic sessions."}
+                                </p> : null}
                                 <p><span className="font-semibold">What to do:</span> {guidance.whatToDo}</p>
                                 <p className="text-muted-foreground"><span className="font-semibold text-foreground">What counts:</span> {guidance.whatCounts}</p>
                               </div>

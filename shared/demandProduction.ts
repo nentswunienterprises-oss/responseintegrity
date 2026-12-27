@@ -30,6 +30,20 @@ export function resolveEntryType(parent: any): EntryType | null {
   return value === "pilot" || value === "commercial" || value === "pending" ? value : null;
 }
 
+/**
+ * Resolve the entry used by service billing without bypassing Demand review for
+ * real new-flow parents. Synthetic Sandbox accounts and confirmed legacy
+ * enrollments retain the existing commercial/pilot service path.
+ */
+export function resolveParentBillingEntryType(parent: any, enrollment: any): EntryType | null {
+  const parentEntry = resolveEntryType(parent);
+  const isSandbox = enrollment?.is_sandbox_account === true;
+  const flowVersion = enrollment?.demand_flow_version;
+  const isLegacyWithoutParent = !parent && (flowVersion === 0 || flowVersion === "0");
+  if (!isSandbox && !isLegacyWithoutParent) return parentEntry;
+  return parentEntry === "pilot" || parentEntry === "commercial" ? parentEntry : "commercial";
+}
+
 export const PARENT_QUALIFICATION_SECTIONS = [
   "parentExperience",
   "supportPreferences",
