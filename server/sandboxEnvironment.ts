@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, shouldMigrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
 import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
@@ -783,15 +783,20 @@ async function ensureTrajectory(input: {
       bankVersion: Number(bundle.trajectory.bank_version),
       behaviorModelVersion: bundle.truth.behavior_model_version,
     });
-    if (developmentPlanEligible && (!hasSandboxDevelopmentPlan(bundle.truth.continuity_tags) || !hasSandboxRecoveryContinuation(bundle.truth.continuity_tags))) {
+    if (developmentPlanEligible && shouldMigrateSandboxDevelopmentTags(
+      bundle.truth.continuity_tags,
+      isCapabilityProofPreview(process.env),
+    )) {
       // Use the same trajectory/truth lock as rep issuance and submission.
       // Do not migrate halfway through a prescribed lesson.
       bundle = await withSandboxRepTransaction(pool, async (db) => {
         const locked = await db.query(selectSql + " FOR UPDATE OF t, truth", selectParams);
         if (!locked.rows[0]) throw httpError(409, "Sandbox curriculum migration could not reload the trajectory.");
         const current = bundleFromRow(locked.rows[0]);
-        if ((hasSandboxDevelopmentPlan(current.truth.continuity_tags) &&
-             hasSandboxRecoveryContinuation(current.truth.continuity_tags)) ||
+        if (!shouldMigrateSandboxDevelopmentTags(
+              current.truth.continuity_tags,
+              isCapabilityProofPreview(process.env),
+            ) ||
             !isSandboxDevelopmentPlanEligible({
               bankKey: current.trajectory.bank_key,
               bankVersion: Number(current.trajectory.bank_version),

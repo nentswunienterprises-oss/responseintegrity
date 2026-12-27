@@ -42,6 +42,16 @@ export function hasSandboxRecoveryContinuation(tags: readonly string[] = []): bo
   return tags.includes(SANDBOX_RECOVERY_CONTINUATION_V1);
 }
 
+/** New recovery schedules for existing plans are enabled in controlled Proof only.
+ * Legacy-to-development-plan migration keeps its existing behavior everywhere. */
+export function shouldMigrateSandboxDevelopmentTags(
+  tags: readonly string[] = [],
+  proofPreview = false,
+): boolean {
+  if (!hasSandboxDevelopmentPlan(tags)) return true;
+  return proofPreview && !hasSandboxRecoveryContinuation(tags);
+}
+
 export function sandboxProfileDifficultyPhase(profile: SandboxBehaviorProfileId): TopicPhase | null {
   if (profile === "clarity_fragile") return "Clarity";
   if (profile === "reassurance_seeker") return "Structured Execution";
