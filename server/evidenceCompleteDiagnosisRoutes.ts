@@ -1386,11 +1386,9 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
         String(pendingRun.scheduled_session_id || "") === scheduledSessionId &&
         pendingHistory.length === 0,
       );
-      const canRestoreCompletedRun = Boolean(
-        completedRun &&
+      const canRestoreCompletedRun = completedRun &&
         sameParentDiagnosisAuthority(completedRun.decision, authority) &&
-        (!pendingRun || parentReportChanged || emptyPendingRunForSameBooking),
-      );
+        (!pendingRun || parentReportChanged || emptyPendingRunForSameBooking);
       if (canRestoreCompletedRun) {
         if (emptyPendingRunForSameBooking) {
           await pool.query(`UPDATE ${RUN_TABLE} SET status='superseded', updated_at=NOW()
