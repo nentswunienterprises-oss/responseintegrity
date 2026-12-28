@@ -14,6 +14,14 @@ This is a bounded acceptance claim for the specified Proof configuration and pro
 
 The separate eight-session final Sandbox graduation gate is out of scope.
 
+## Scope boundary: product acceptance, not a Specialist stage
+
+This protocol is a release acceptance test for the Sandbox coverage design and its implementation. It is not a stage, qualification, graduation condition, or extra workload for an individual Specialist. No production Specialist must complete four journeys, use three students, or meet this matrix as part of their own development pathway.
+
+The four Specialist accounts are isolated synthetic test subjects. Their four-run streak answers whether this implementation is ready to merge and deploy. The 27-slot coverage requirement remains the Specialist's existing Sandbox development gate.
+
+**Release rule:** keep the change unmerged from the production branch and do not deploy it to production until four consecutive valid Proof runs pass the criteria below. If a run fails or is inconclusive, preserve it, correct the cause, and restart the four-run streak. Passing this release gate does not change the Specialist-facing stage model.
+
 ## Fixed 27-slot contract
 
 | Requirement family | Slots |
@@ -79,6 +87,8 @@ Keep evidence by run. An independent reviewer must be able to decide each run's 
 
 ## Four-run pass criteria
 
+This is the product release decision. It is evaluated by the product team against isolated Proof test accounts, not by placing a four-run requirement on any Specialist.
+
 The acceptance streak passes only if all four consecutive fresh journeys satisfy every condition:
 
 1. Correct three-student roster and predeclared profiles, verified before performance sessions.
@@ -91,6 +101,12 @@ The acceptance streak passes only if all four consecutive fresh journeys satisfy
 8. No identity, history, profiles, counters, or scored evidence is rewritten.
 9. The session-16 checkpoint does not stop or hand off work; valid routing continues if needed.
 10. Run evidence is complete enough for independent review.
+
+## Merge and production release decision
+
+- Before four consecutive valid runs pass: the implementation remains a Proof/Preview candidate. Do not merge this design change to the production branch or deploy it to production.
+- After four consecutive valid runs pass: the acceptance evidence supports the release decision. Merge and production deployment are then a separate release action under the team's normal workflow.
+- The acceptance matrix is not copied into the Specialist Development Pathway and does not change the 27-slot individual gate or the later eight-session graduation gate.
 
 ## Current state
 
