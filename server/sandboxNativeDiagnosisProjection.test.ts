@@ -146,7 +146,7 @@ test("first native Diagnosis initializes only an owned Sandbox trajectory before
   );
   assert.match(allocation, /has_confirmed_training_booking/);
   assert.match(allocation, /active_topic_key/);
-  assert.match(allocation, /public\.scheduled_sessions booked[\s\S]*booked\.status IN \\('confirmed', 'ready', 'live'\\)[\s\S]*booked\.parent_confirmed = TRUE[\s\S]*booked\.tutor_confirmed = TRUE/);
+  assert.match(allocation, /public\.scheduled_sessions booked[\s\S]*booked\.status IN \('confirmed', 'ready', 'live'\)[\s\S]*booked\.parent_confirmed = TRUE[\s\S]*booked\.tutor_confirmed = TRUE/);
   assert.match(allocation, /const eligibleRecoverySeeds = existingProfileSeeds\.rows\.flatMap/);
   assert.match(allocation, /sandboxDevelopmentRecoveryLesson\([\s\S]*recoveryCoverageUnmet: true/);
   assert.match(allocation, /sandboxPrerequisiteAllocationPreference\(\{ activeSeeds: eligibleRecoverySeeds/);
