@@ -145,9 +145,11 @@ test("first native Diagnosis initializes only an owned Sandbox trajectory before
     environment.indexOf("function scoredTrainingSets", environment.indexOf("const existingProfileSeeds")),
   );
   assert.match(allocation, /has_confirmed_training_booking/);
-  assert.match(allocation, /public\.scheduled_sessions booked[\s\S]*booked\.status = 'confirmed'[\s\S]*booked\.parent_confirmed = TRUE[\s\S]*booked\.tutor_confirmed = TRUE/);
-  assert.match(allocation, /const bookedSeeds = existingProfileSeeds\.rows[\s\S]*has_confirmed_training_booking === true/);
-  assert.match(allocation, /sandboxPrerequisiteAllocationPreference\(\{ activeSeeds: bookedSeeds/);
+  assert.match(allocation, /active_topic_key/);
+  assert.match(allocation, /public\.scheduled_sessions booked[\s\S]*booked\.status IN \\('confirmed', 'ready', 'live'\\)[\s\S]*booked\.parent_confirmed = TRUE[\s\S]*booked\.tutor_confirmed = TRUE/);
+  assert.match(allocation, /const eligibleRecoverySeeds = existingProfileSeeds\.rows\.flatMap/);
+  assert.match(allocation, /sandboxDevelopmentRecoveryLesson\([\s\S]*recoveryCoverageUnmet: true/);
+  assert.match(allocation, /sandboxPrerequisiteAllocationPreference\(\{ activeSeeds: eligibleRecoverySeeds/);
 });
 
 test("stateful targeted re-diagnosis scores honest protocol boundaries and versions its form", () => {
