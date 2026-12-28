@@ -2037,6 +2037,7 @@ async function planNextRep(input: {
       });
     const targetPrerequisiteOpportunity = developmentPlanEligible &&
       phase !== "Clarity" &&
+      getTrainingPrerequisiteSentinelDefinition(phase) !== null &&
       qualification?.sourceStatus === "available" &&
       prerequisiteRequirement != null && !prerequisiteRequirement.met;
     const developmentTopicKey = sandboxTopicKey(input.bundle.trajectory.active_topic_key);
