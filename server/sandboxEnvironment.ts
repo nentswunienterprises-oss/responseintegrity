@@ -945,12 +945,14 @@ async function ensureTrajectory(input: {
     );
     const existingProfileSeeds = await client.query(
       `SELECT truth.trajectory_seed, truth.continuity_tags,
+              truth.behavior_model_version, existing.specialist_phase,
+              existing.active_topic_key,
               EXISTS (
                 SELECT 1 FROM public.scheduled_sessions booked
                  WHERE booked.student_id = existing.student_id
                    AND booked.tutor_id = existing.tutor_id
                    AND booked.type = 'training'
-                   AND booked.status = 'confirmed'
+                   AND booked.status IN ('confirmed', 'ready', 'live')
                    AND booked.parent_confirmed = TRUE
                    AND booked.tutor_confirmed = TRUE
               ) AS has_confirmed_training_booking
@@ -1005,13 +1007,22 @@ async function ensureTrajectory(input: {
     // uniqueness and profile balancing, but reserve Recovery capacity only
     // against fast-recovery profiles with a confirmed family-and-Specialist
     // training booking.
-    const bookedSeeds = existingProfileSeeds.rows
-      .filter(row => row.has_confirmed_training_booking === true)
-      .map(row => String(row.trajectory_seed));
+    const eligibleRecoverySeeds = existingProfileSeeds.rows.flatMap(row => {
+      const tags = jsonStringArray(row.continuity_tags);
+      const activeTopicKey = sandboxTopicKey(String(row.active_topic_key || ""));
+      if (!row.has_confirmed_training_booking || Number(row.behavior_model_version) !== 2 ||
+          !activeTopicKey || !hasSandboxDevelopmentPlan(tags) ||
+          !hasSandboxRecoveryContinuation(tags)) return [];
+      const phase = String(row.specialist_phase) as TopicPhase;
+      const completedLessons = sandboxDevelopmentLessons(tags, activeTopicKey, phase);
+      return sandboxDevelopmentRecoveryLesson({
+        seed: String(row.trajectory_seed), completedLessons, recoveryCoverageUnmet: true,
+      }) ? [String(row.trajectory_seed)] : [];
+    });
     const trajectorySeed = selectSandboxBehaviorProfileSeed({
       baseSeed: baseTrajectorySeed,
       preferredProfiles: developmentPlan
-        ? sandboxPrerequisiteAllocationPreference({ activeSeeds: bookedSeeds, otherwisePreferred: preferredProfiles })
+        ? sandboxPrerequisiteAllocationPreference({ activeSeeds: eligibleRecoverySeeds, otherwisePreferred: preferredProfiles })
         : preferredProfiles,
       existingSeeds: activeSeeds,
     });
