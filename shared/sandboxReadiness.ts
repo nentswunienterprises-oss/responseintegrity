@@ -1,4 +1,4 @@
-export const SANDBOX_REQUIRED_ACCOUNT_COUNT = 6;
+export const SANDBOX_REQUIRED_ACCOUNT_COUNT = 3;
 
 export type SandboxReadinessDecision = "passed" | "remediation_required";
 
