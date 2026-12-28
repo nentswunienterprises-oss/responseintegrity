@@ -140,10 +140,14 @@ test("first native Diagnosis initializes only an owned Sandbox trajectory before
   assert.match(initialize, /const bundle = await ensureTrajectory\(\{ \.\.\.input, bank \}\)/);
   assert.match(initialize, /return bundle\.trajectory\.id/);
   assert.ok(!/INSERT|UPDATE|DELETE|recordSandbox|submitSandbox/.test(initialize));
-  assert.match(initialize, /has_confirmed_training_booking/);
-  assert.match(initialize, /public\.scheduled_sessions booked[\s\S]*booked\.status = 'confirmed'[\s\S]*booked\.parent_confirmed = TRUE[\s\S]*booked\.tutor_confirmed = TRUE/);
-  assert.match(initialize, /const bookedSeeds = existingProfileSeeds\.rows[\s\S]*has_confirmed_training_booking === true/);
-  assert.match(initialize, /sandboxPrerequisiteAllocationPreference\(\{ activeSeeds: bookedSeeds/);
+  const allocation = environment.slice(
+    environment.indexOf("const existingProfileSeeds"),
+    environment.indexOf("function scoredTrainingSets", environment.indexOf("const existingProfileSeeds")),
+  );
+  assert.match(allocation, /has_confirmed_training_booking/);
+  assert.match(allocation, /public\.scheduled_sessions booked[\s\S]*booked\.status = 'confirmed'[\s\S]*booked\.parent_confirmed = TRUE[\s\S]*booked\.tutor_confirmed = TRUE/);
+  assert.match(allocation, /const bookedSeeds = existingProfileSeeds\.rows[\s\S]*has_confirmed_training_booking === true/);
+  assert.match(allocation, /sandboxPrerequisiteAllocationPreference\(\{ activeSeeds: bookedSeeds/);
 });
 
 test("stateful targeted re-diagnosis scores honest protocol boundaries and versions its form", () => {
