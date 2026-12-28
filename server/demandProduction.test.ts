@@ -7,7 +7,7 @@ import { demandAssignmentBlock, handoverSla, PARENT_EXPERIENCE_QUESTIONS, SUPPOR
 import { buildProductionEconomy } from './productionEconomy';
 
 test('Demand migration, compatibility and database integrity boundaries', async (t) => {
-  const { db, migration, assessmentMigration, completionMigration, part3RubricMigration } = await createDemandDatabase();
+  const { db, migration, assessmentMigration, completionMigration, part3RubricMigration, nullGuardMigration } = await createDemandDatabase();
   t.after(() => db.close());
   const row = async (user: string) => (await db.query('SELECT * FROM parent_enrollments WHERE user_id=$1',[user])).rows[0];
   const command = (id: string, action: string, status: string | null = null, owner: string | null = null, entry: string | null = null, note: string | null = null, actor = 'coo') =>
@@ -30,6 +30,7 @@ test('Demand migration, compatibility and database integrity boundaries', async 
     await db.exec(assessmentMigration);
     await db.exec(completionMigration);
     await db.exec(part3RubricMigration);
+    await db.exec(nullGuardMigration);
     const legacy = await row('legacy');
     assert.equal(legacy.demand_flow_version,0); assert.equal(legacy.qualification_status,null);
     assert.equal(legacy.qualification_completed_at,null); assert.equal(legacy.handover_completed_at,null);
@@ -115,6 +116,83 @@ test('Demand migration, compatibility and database integrity boundaries', async 
       await assert.rejects(command(fresh.id,'entry',null,null,'pilot'),/permission denied/);
       await assert.rejects(db.exec("UPDATE parent_enrollments SET qualification_note='spoof' WHERE user_id='new'"),/require the server/);
     } finally { await db.exec('RESET ROLE'); }
+  });
+});
+
+test('Part 3 database qualification guard rejects missing, null and malformed mandatory evidence', async (t) => {
+  const { db } = await createDemandDatabase();
+  t.after(() => db.close());
+  let ordinal = 0;
+  const createEnrollment = async () => {
+    const user = `nullguard-${++ordinal}`;
+    await db.query("INSERT INTO users(id,role) VALUES ($1,'parent')", [user]);
+    await db.query('INSERT INTO parents(user_id) VALUES ($1)', [user]);
+    return (await db.query('INSERT INTO parent_enrollments(user_id) VALUES ($1) RETURNING id', [user])).rows[0].id;
+  };
+  const enrollment = (id: string) => db.query('SELECT * FROM parent_enrollments WHERE id=$1', [id]).then(result => result.rows[0]);
+  const valid = () => ({
+    parentExperience: { parentAccount: 'Recorded parent experience' },
+    supportPreferences: { evidence: 'Recorded support preferences' },
+    riExplanation: {
+      parentAccount: 'Explanation presented and understanding recorded',
+      scriptPresented: true,
+      explanationVersion: RI_EXPLANATION_VERSION,
+      understandingReviewVersion: RI_UNDERSTANDING_REVIEW_VERSION,
+      responses: { ri_session_expectation: 'Independent mathematical practice.' },
+      understandingReview: Object.fromEntries(RI_UNDERSTANDING_CRITERIA.map(({id}) => [id, { disposition: 'parent_articulated' }])),
+    },
+    commercialReadiness: { evidence: 'Recorded commercial readiness' },
+  });
+  const save = (id: string, assessment: unknown, actor = 'coo') => db.query('SELECT save_parent_qualification_assessment($1,$2,$3::jsonb)', [id,actor,JSON.stringify(assessment)]);
+  const decide = (id: string, status: string) => db.query('SELECT update_demand_production($1,$2,$3,$4,$5,$6,$7)', [id,'coo','qualification',status,'coo',null,'Decision based on recorded evidence']);
+  const cases: [string, (assessment: any) => void][] = [
+    ['missing script flag', a => delete a.riExplanation.scriptPresented],
+    ['null script flag', a => a.riExplanation.scriptPresented = null],
+    ['string instead of boolean flag', a => a.riExplanation.scriptPresented = 'true'],
+    ['missing explanation version', a => delete a.riExplanation.explanationVersion],
+    ['null explanation version', a => a.riExplanation.explanationVersion = null],
+    ['missing rubric version', a => delete a.riExplanation.understandingReviewVersion],
+    ['null rubric version', a => a.riExplanation.understandingReviewVersion = null],
+    ['missing answer', a => delete a.riExplanation.responses.ri_session_expectation],
+    ['non-string answer', a => a.riExplanation.responses.ri_session_expectation = 42],
+    ['whitespace-only answer', a => a.riExplanation.responses.ri_session_expectation = '\t\n'],
+    ['missing rubric object', a => delete a.riExplanation.understandingReview],
+    ['null rubric object', a => a.riExplanation.understandingReview = null],
+    ['missing criterion', a => delete a.riExplanation.understandingReview.planned_repetitions],
+    ['null criterion', a => a.riExplanation.understandingReview.planned_repetitions = null],
+    ['empty criterion object', a => a.riExplanation.understandingReview.planned_repetitions = {}],
+    ['missing disposition', a => a.riExplanation.understandingReview.planned_repetitions = {note: 'Note only'}],
+    ['null disposition', a => a.riExplanation.understandingReview.planned_repetitions = {disposition: null}],
+    ['unknown disposition', a => a.riExplanation.understandingReview.planned_repetitions = {disposition: 'unknown'}],
+    ['missing clarification note', a => a.riExplanation.understandingReview.planned_repetitions = {disposition: 'specialist_clarified'}],
+    ['null clarification note', a => a.riExplanation.understandingReview.planned_repetitions = {disposition: 'still_unclear', note: null}],
+    ['non-string clarification note', a => a.riExplanation.understandingReview.planned_repetitions = {disposition: 'specialist_clarified', note: 42}],
+    ['whitespace-only clarification note', a => a.riExplanation.understandingReview.planned_repetitions = {disposition: 'still_unclear', note: '\t\n'}],
+  ];
+  for (const [name, mutate] of cases) await t.test(name, async () => {
+    const id = await createEnrollment();
+    const invalid = valid(); mutate(invalid);
+    await save(id, invalid); // Draft evidence is allowed; only completion fails closed.
+    for (const status of ['qualified','not_qualified']) await assert.rejects(decide(id, status), /Part 3/);
+    const persisted = await enrollment(id);
+    assert.equal(persisted.qualification_completed_at, null);
+    assert.equal(persisted.qualification_decided_by, null);
+    assert.equal(persisted.qualification_status, 'pending');
+  });
+  await t.test('valid mixed dispositions preserve evidence, staff authority and terminal lock', async () => {
+    const id = await createEnrollment();
+    const assessment: any = valid();
+    assessment.riExplanation.understandingReview.planned_repetitions = { disposition: 'specialist_clarified', note: 'Clarified planned reps.' };
+    assessment.riExplanation.understandingReview.weekly_conditioning = { disposition: 'still_unclear', note: 'Parent still uncertain.' };
+    await assert.rejects(save(id, assessment, `nullguard-${ordinal}`), /authorized staff/);
+    await db.exec('SET ROLE authenticated');
+    try { await assert.rejects(save(id, assessment), /permission denied/); }
+    finally { await db.exec('RESET ROLE'); }
+    await save(id, assessment);
+    assert.deepEqual((await enrollment(id)).qualification_assessment, assessment);
+    await decide(id, 'qualified');
+    assert.equal((await enrollment(id)).qualification_status, 'qualified');
+    await assert.rejects(save(id, valid()), /locked after the decision/);
   });
 });
 

@@ -232,6 +232,11 @@
       "path": "migrations/20261218_practicals_service_readiness_production_v1.sql",
       "description": "Add only the Service Readiness fields and TD review guards to The Hub's existing Practical tables; enforce private 90-day recording-link retirement through a restricted daily pg_cron job. Does not install a Practical case bank.",
       "risk": "destructive"
+    },
+    {
+      "path": "migrations/20261227_parent_qualification_part3_null_guard.sql",
+      "description": "Fail closed on missing or incorrectly typed Part 3 qualification evidence without altering historical assessments or the previously applied Proof rubric migration. Pending isolated acceptance and separate Production authorization.",
+      "risk": "additive"
     }
   ],
   "previewOnlyMigrations": [
@@ -261,7 +266,10 @@
       "migrations/20261115144000_sandbox_diagnosis_bank_v2_activate.sql"
     ],
     "parent_qualification_part3_understanding": [
-      "migrations/20261116110000_enforce_part3_understanding_rubric.sql"
+      "migrations/20261110100000_parent_qualification_assessment.sql",
+      "migrations/20261110101000_enforce_four_part_parent_qualification.sql",
+      "migrations/20261116110000_enforce_part3_understanding_rubric.sql",
+      "migrations/20261227_parent_qualification_part3_null_guard.sql"
     ],
     "scheduled_session_notifications": [
       "migrations/20261202_resolve_scheduled_session_action_notifications.sql"
