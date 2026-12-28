@@ -95,7 +95,7 @@ test("server supersedes unfinished diagnoses when parent-reported symptoms or st
   assert.match(routes, /loadParentDiagnosisAuthority/);
   assert.match(routes, /topic_response_symptoms/);
   assert.match(routes, /topic_recommended_starting_phases/);
-  assert.match(routes, /sameParentDiagnosisAuthority/);
+  assert.match(routes, /sameDiagnosisAuthority/);
   assert.match(routes, /status='superseded'/);
   assert.match(routes, /parentReportAuthority/);
 });
@@ -110,8 +110,25 @@ test("a refresh restores a completed diagnosis for the same booking instead of c
     "utf8",
   );
   assert.match(routes, /status='completed' AND scheduled_session_id=\$4/);
-  assert.match(routes, /sameParentDiagnosisAuthority\(completedRun\.decision, authority\)/);
+  assert.match(routes, /sameDiagnosisAuthority\(completedRun\.decision, authority\)/);
   assert.match(routes, /emptyPendingRunForSameBooking/);
   assert.match(routes, /WHERE id=\$1 AND status IN \('in_progress','blocked'\) AND probe_history='\[\]'::jsonb/);
   assert.match(routes, /runId: completedRun\.id/);
+});
+
+
+test("unobserved Sandbox entry diagnosis uses a booking-bound neutral authority", () => {
+  const runner = readFileSync(
+    new URL("../client/src/components/tutor/EvidenceCompleteDiagnosisRunner.tsx", import.meta.url),
+    "utf8",
+  );
+  const routes = readFileSync(
+    new URL("./evidenceCompleteDiagnosisRoutes.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(runner, /sessionContextKind=\$\{encodeURIComponent\(sessionContextKind\)\}/);
+  assert.match(routes, /requestedKind === "sandbox_entry_diagnosis"/);
+  assert.match(routes, /resolveSessionContext\([\s\S]*requestedKind: "sandbox_entry_diagnosis"/);
+  assert.match(routes, /sandboxEntryAuthority/);
+  assert.match(routes, /scheduledSessionId: authority\.scheduledSessionId/);
 });
