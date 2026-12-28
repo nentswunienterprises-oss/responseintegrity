@@ -21,11 +21,13 @@ test("Sandbox account reconciliation is serialized per Specialist", () => {
   assert.match(source, /export async function ensureVisibleSandboxStudentsForTutor/);
 });
 
-test("COO can provision one fresh Sandbox account without reusing detached identities", () => {
+test("COO Sandbox provisioning is capped at the three-student target without reusing detached identities", () => {
   const source = readFileSync(resolve(process.cwd(), "server/routes.ts"), "utf8");
   assert.match(source, /\/api\/coo\/tutors\/:tutorId\/provision-fresh-sandbox-account/);
-  assert.match(source, /SANDBOX_REQUIRED_ACCOUNT_COUNT \+ 1/);
+  assert.match(source, /const targetCount = SANDBOX_REQUIRED_ACCOUNT_COUNT;/);
   assert.match(source, /\{ reuseDetached: false \}/);
   assert.match(source, /options\.reuseDetached === false/);
   assert.match(source, /awaiting Specialist acceptance/);
+  assert.match(source, /three-student target/);
+  assert.doesNotMatch(source, /rosterCount \+ 1/);
 });
