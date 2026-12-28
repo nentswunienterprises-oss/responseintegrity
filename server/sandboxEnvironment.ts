@@ -953,8 +953,6 @@ async function ensureTrajectory(input: {
                    AND booked.tutor_id = existing.tutor_id
                    AND booked.type = 'training'
                    AND booked.status IN ('confirmed', 'ready', 'live')
-                   AND booked.parent_confirmed = TRUE
-                   AND booked.tutor_confirmed = TRUE
               ) AS has_confirmed_training_booking
          FROM public.specialist_sandbox_trajectories existing
          JOIN private.specialist_sandbox_trajectory_truth truth
