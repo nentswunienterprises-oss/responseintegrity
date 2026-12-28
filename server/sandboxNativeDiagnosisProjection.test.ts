@@ -39,24 +39,24 @@ test("V2 Untimed Challenge retains continuous prose and exposes every scored dim
     const original = fixture(probeId, "near_stable");
     const result = projectSandboxNativeDiagnosisOutcome(original);
     if (probeId !== "stack.normal_independent") assert.deepEqual(result.canonicalObservations, original.canonicalObservations);
-    assert.ok(result.studentBehavior.startsWith(original.studentBehavior), "Preserve the authored student narrative");
+    assert.ok(result.studentBehavior.startsWith("Simulated response evidence:"), "Build the displayed response from canonical observations");
     for (const observation of result.canonicalObservations) {
       assert.ok(!result.studentBehavior.includes(observation.behaviorId), "Private behavior IDs must not enter the narrative");
     }
     if (probeId === "stack.challenge_no_timer") {
       const v2 = { ...original, version: 2 };
       const projected = projectSandboxNativeDiagnosisOutcome(v2);
-      assert.ok(projected.studentBehavior.startsWith(v2.studentBehavior));
+      assert.ok(projected.studentBehavior.startsWith("Simulated response evidence:"));
       for (const observation of v2.canonicalObservations) {
         const dimension = DIAGNOSIS_OBSERVATION_MATRIX[observation.dimensionId];
         const option = dimension.options.find(o => o.id === observation.behaviorId)!;
         assert.ok(projected.studentBehavior.includes(option.detail), "A version number must not hide scored behavior");
-        assert.ok(!projected.studentBehavior.includes(dimension.label + ":"), "Keep challenge response as continuous prose");
+        assert.ok(projected.studentBehavior.includes(dimension.label + ":"), "Label each scored behavior so the displayed response is auditable");
       }
       assert.deepEqual(projected.canonicalObservations, v2.canonicalObservations);
       assert.equal(projectSandboxNativeDiagnosisOutcome({ ...v2, studentBehavior: projected.studentBehavior }).studentBehavior,
         projected.studentBehavior, "Do not duplicate already complete behavioral prose");
-      assert.notEqual(result.studentBehavior, original.studentBehavior, "Legacy challenge scenarios retain their historical detail projection");
+      assert.notEqual(result.studentBehavior, original.studentBehavior, "The displayed response must not inherit potentially contradictory authored prose");
     } else if (probeId !== "stack.normal_independent") {
       for (const observation of result.canonicalObservations) {
         const option = DIAGNOSIS_OBSERVATION_MATRIX[observation.dimensionId].options.find(o => o.id === observation.behaviorId)!;
@@ -66,6 +66,29 @@ test("V2 Untimed Challenge retains continuous prose and exposes every scored dim
   }
 });
 
+
+test("simulated response cannot contradict canonical scored observations", () => {
+  const base = fixture("stack.challenge_no_timer", "supported");
+  const outcome: SandboxDiagnosisOutcomeDefinition = {
+    ...base,
+    studentBehavior: "The student keeps every step structured and begins independently.",
+    canonicalObservations: base.canonicalObservations.map(observation =>
+      observation.dimensionId === "execution.start"
+        ? { ...observation, behaviorId: "guessing_or_disordered_start" }
+        : observation.dimensionId === "execution.step_discipline"
+          ? { ...observation, behaviorId: "material_step_drift" }
+          : observation,
+    ),
+  };
+  const projected = projectSandboxNativeDiagnosisOutcome(outcome);
+  assert.doesNotMatch(projected.studentBehavior, /keeps every step structured|begins independently/i);
+  for (const observation of projected.canonicalObservations) {
+    const option = DIAGNOSIS_OBSERVATION_MATRIX[observation.dimensionId].options.find(
+      candidate => candidate.id === observation.behaviorId,
+    )!;
+    assert.ok(projected.studentBehavior.includes(option.detail));
+  }
+});
 
 test("prepare and submit share projected truth and invalidate older issued forms", () => {
   const source = readFileSync(new URL("./sandboxRediagnosis.ts", import.meta.url), "utf8");
@@ -117,6 +140,16 @@ test("first native Diagnosis initializes only an owned Sandbox trajectory before
   assert.match(initialize, /const bundle = await ensureTrajectory\(\{ \.\.\.input, bank \}\)/);
   assert.match(initialize, /return bundle\.trajectory\.id/);
   assert.ok(!/INSERT|UPDATE|DELETE|recordSandbox|submitSandbox/.test(initialize));
+  const allocation = environment.slice(
+    environment.indexOf("const existingProfileSeeds"),
+    environment.indexOf("function scoredTrainingSets", environment.indexOf("const existingProfileSeeds")),
+  );
+  assert.match(allocation, /has_confirmed_training_booking/);
+  assert.match(allocation, /active_topic_key/);
+  assert.match(allocation, /public\.scheduled_sessions booked[\s\S]*booked\.status IN \('confirmed', 'ready', 'live'\)/);
+  assert.match(allocation, /const eligibleRecoverySeeds = existingProfileSeeds\.rows\.flatMap/);
+  assert.match(allocation, /sandboxDevelopmentRecoveryLesson\([\s\S]*recoveryCoverageUnmet: true/);
+  assert.match(allocation, /sandboxPrerequisiteAllocationPreference\(\{ activeSeeds: eligibleRecoverySeeds/);
 });
 
 test("stateful targeted re-diagnosis scores honest protocol boundaries and versions its form", () => {
