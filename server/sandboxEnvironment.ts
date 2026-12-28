@@ -944,7 +944,16 @@ async function ensureTrajectory(input: {
       ].join(":"),
     );
     const existingProfileSeeds = await client.query(
-      `SELECT truth.trajectory_seed, truth.continuity_tags
+      `SELECT truth.trajectory_seed, truth.continuity_tags,
+              EXISTS (
+                SELECT 1 FROM public.scheduled_sessions booked
+                 WHERE booked.student_id = existing.student_id
+                   AND booked.tutor_id = existing.tutor_id
+                   AND booked.type = 'training'
+                   AND booked.status = 'confirmed'
+                   AND booked.parent_confirmed = TRUE
+                   AND booked.tutor_confirmed = TRUE
+              ) AS has_confirmed_training_booking
          FROM public.specialist_sandbox_trajectories existing
          JOIN private.specialist_sandbox_trajectory_truth truth
            ON truth.trajectory_id = existing.id
@@ -991,12 +1000,18 @@ async function ensureTrajectory(input: {
       preferredProfiles = eligible.filter(id => counts.get(id) === least);
     }
     const activeSeeds = existingProfileSeeds.rows.map(row => String(row.trajectory_seed));
-    // Reserve authentic prerequisite-bearing development capacity at first
-    // allocation, regardless of counters. Never reseed an existing learner.
+    // Route availability is a property of a currently booked learner, not a
+    // historical trajectory elsewhere in the roster. Keep every seed for
+    // uniqueness and profile balancing, but reserve Recovery capacity only
+    // against fast-recovery profiles with a confirmed family-and-Specialist
+    // training booking.
+    const bookedSeeds = existingProfileSeeds.rows
+      .filter(row => row.has_confirmed_training_booking === true)
+      .map(row => String(row.trajectory_seed));
     const trajectorySeed = selectSandboxBehaviorProfileSeed({
       baseSeed: baseTrajectorySeed,
       preferredProfiles: developmentPlan
-        ? sandboxPrerequisiteAllocationPreference({ activeSeeds, otherwisePreferred: preferredProfiles })
+        ? sandboxPrerequisiteAllocationPreference({ activeSeeds: bookedSeeds, otherwisePreferred: preferredProfiles })
         : preferredProfiles,
       existingSeeds: activeSeeds,
     });
