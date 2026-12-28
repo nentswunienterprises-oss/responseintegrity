@@ -13661,41 +13661,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   );
 
-  // Provision one additional, genuinely new Sandbox account without reusing detached identities.
-  // This is intentionally separate from the six-account reconciliation endpoint.
+  // Replenish a Sandbox roster only up to the required three-student target.
+  // This action never grows a roster beyond the development coverage design.
   app.post(
     "/api/coo/tutors/:tutorId/provision-fresh-sandbox-account",
     isAuthenticated,
     requireRole(["coo"]),
-    async (req: Request, res: Response) => {
-      try {
+    async (req: Request, res: Response) => {      try {
         const { tutorId } = req.params;
-        let targetCount = SANDBOX_REQUIRED_ACCOUNT_COUNT + 1;
-        // Keep the ordinary seventh-account behavior. For larger pre-existing
-        // rosters, allow precisely one additional fresh slot only when the
-        // persisted development ledger is open and every current V4 learner
-        // lacks requisite roster capacity. Never retire or reseed a student.
-        const assignment = await storage.getTutorAssignment(tutorId);
-        if (assignment?.id && await getTutorCertificationMode(tutorId) === "sandbox") {
-          const roster = await pool.query(
-            `SELECT COUNT(*)::int AS count FROM public.parent_enrollments
-              WHERE assigned_tutor_id = $1 AND is_sandbox_account = true
-                AND status::text = ANY($2::text[])`,
-            [tutorId, [...ACTIVE_PARENT_ENROLLMENT_STATUSES]],
-          );
-          const rosterCount = Number(roster.rows[0]?.count || 0);
-          if (rosterCount >= targetCount) {
-            const readiness = await getSandboxCapabilityReadiness({ tutorAssignmentId: assignment.id, tutorId });
-            const qualification = "qualification" in readiness ? readiness.qualification : null;
-            const requirement = qualification?.coverageRequirements.find(item => item.key === "situation:prerequisite");
-            const availability = qualification && "prerequisiteRouteAvailability" in qualification
-              ? qualification.prerequisiteRouteAvailability : null;
-            if (qualification?.sourceStatus === "available" && requirement && !requirement.met &&
-                availability?.rosterCapacity === "additional_student_required") {
-              targetCount = rosterCount + 1;
-            }
-          }
-        }
+        const targetCount = SANDBOX_REQUIRED_ACCOUNT_COUNT;
         const result = await autoProvisionSandboxAccountsForTutor(
           tutorId,
           targetCount,
@@ -13703,7 +13677,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         );
         if (result.certificationMode !== "sandbox") {
           return res.status(400).json({
-            message: `Tutor must be in sandbox mode to provision a fresh account. Current status: ${result.certificationMode}`,
+            message: `Tutor must be in sandbox mode to provision fresh accounts. Current status: ${result.certificationMode}`,
           });
         }
 
@@ -13732,7 +13706,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const rosterCount = assignedSandboxEnrollments?.length || 0;
         if (rosterCount < targetCount) {
           return res.status(409).json({
-            message: "Fresh Sandbox account was not fully provisioned; roster remains below the requested target.",
+            message: "Fresh Sandbox students were not fully provisioned; roster remains below the three-student target.",
             rosterCount,
             targetCount,
             accounts: result.createdAccounts,
@@ -13741,8 +13715,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         return res.json({
           message: result.createdAccounts.length > 0
-            ? "Provisioned a fresh Sandbox account. The new assignment is awaiting Specialist acceptance."
-            : "The additional Sandbox roster slot already exists; no duplicate account was created.",
+            ? "Provisioned Sandbox students up to the three-student target. New assignments are awaiting Specialist acceptance."
+            : "The Sandbox roster already meets the three-student target; no additional student was created.",
           rosterCount,
           targetCount,
           accounts: result.createdAccounts,
