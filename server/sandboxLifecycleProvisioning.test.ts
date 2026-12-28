@@ -3,7 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-test("Sandbox lifecycle promotion invokes the existing six-family provisioning reconciler", () => {
+test("Sandbox lifecycle promotion invokes the three-account provisioning reconciler", () => {
   const route = readFileSync(resolve(process.cwd(), "server/routes/capabilityEngine.ts"), "utf8");
   assert.match(route, /ensureVisibleSandboxStudentsForTutor/);
   assert.match(route, /progression\?\.mode === "sandbox"/);
