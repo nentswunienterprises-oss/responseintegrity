@@ -642,7 +642,7 @@ export default function EvidenceCompleteDiagnosisRunner() {
         if (!cancelled) setRuntimeAuthority(runtime);
 
         const headers = await authHeaders();
-        const pendingResponse = await fetch(`${API_URL}/api/tutor/evidence-complete-diagnosis/pending?studentId=${encodeURIComponent(studentId)}&topic=${encodeURIComponent(topic)}&scheduledSessionId=${encodeURIComponent(scheduledSessionId || "")}`,
+        const pendingResponse = await fetch(`${API_URL}/api/tutor/evidence-complete-diagnosis/pending?studentId=${encodeURIComponent(studentId)}&topic=${encodeURIComponent(topic)}&scheduledSessionId=${encodeURIComponent(scheduledSessionId || "")}&sessionContextKind=${encodeURIComponent(sessionContextKind)}`,
           { headers, credentials: "include" });
         if (!pendingResponse.ok) throw new Error("The existing evidence process could not be checked. Retry before starting a new diagnosis.");
         const pending = await pendingResponse.json();
