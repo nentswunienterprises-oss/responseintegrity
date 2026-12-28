@@ -394,6 +394,7 @@ import ViewTrackingSystemsDialog from "@/components/tutor/ViewTrackingSystemsDia
 import StudentTopicConditioningDialog from "@/components/tutor/StudentTopicConditioningDialog";
 import StudentCommunicationDialog from "@/components/communications/StudentCommunicationDialog";
 import type { Pod, User } from "@shared/schema";
+import { SANDBOX_REQUIRED_ACCOUNT_COUNT } from "@shared/sandboxReadiness";
 import { RESPONSE_SYMPTOM_GROUPS } from "@shared/responseSymptomMapping";
 import {
   getBattleTestStateLabel,
@@ -2088,15 +2089,15 @@ function TutorStudentsSection({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="outline">{activeStudentCount}/{maxStudentsPerTutor}</Badge>
-          {String(operationalMode || "").toLowerCase() === "sandbox" ? (
+          {String(operationalMode || "").toLowerCase() === "sandbox" && activeStudentCount < SANDBOX_REQUIRED_ACCOUNT_COUNT ? (
             <Button
               size="sm"
               variant="outline"
               className="gap-2"
-              disabled={provisionFreshSandboxAccountMutation.isPending || isLoading}
+              disabled={provisionFreshSandboxAccountMutation.isPending || isLoading || activeStudentCount >= SANDBOX_REQUIRED_ACCOUNT_COUNT}
               onClick={() => {
                 const confirmed = window.confirm(
-                  `Create one genuinely new Sandbox student for ${tutorName}?\n\nThe existing six assignments will remain unchanged. The new assignment will require Specialist acceptance.`
+                  `Provision Sandbox students for ${tutorName} up to the three-student target? New assignments will require Specialist acceptance.`
                 );
                 if (confirmed) provisionFreshSandboxAccountMutation.mutate();
               }}
