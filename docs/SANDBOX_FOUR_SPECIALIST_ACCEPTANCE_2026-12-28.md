@@ -55,7 +55,7 @@ Direct DB fixtures may create isolated test identities, Sandbox mode, synthetic 
 
 Fixtures must not write or alter ledgers, counters, diagnosis, simulated responses, trajectory state, evaluation, scores, session outcomes, canonical mirrors, opportunity records, completion timestamps, or any data that could be read as earned performance. All scored evidence must be produced through the native Specialist UI and ordinary booking, Diagnosis, Training, and evidence paths.
 
-The Sandbox provisioning/readiness target is three practice accounts per Specialist. The provisioner ensures at least three active Sandbox accounts; existing legacy Specialists who already have more than three are not automatically pruned or have historical assignments rewritten. Use fresh test Specialists created under the three-account target for the acceptance matrix, and verify exactly three students in the native UI before session 1.
+The Sandbox provisioning/readiness target is three practice accounts per Specialist. Both ordinary reconciliation and the COO fresh-account action stop at three; neither increases a roster above the target. Existing legacy Specialists who already have more than three are not automatically pruned or have historical assignments rewritten. Use fresh test Specialists created under the three-account target for the acceptance matrix, and verify exactly three students in the native UI before session 1.
 
 The Preview deployment must have `RI_SANDBOX_CROSSMODE_CAPTURE_V1=true` on the exact acceptance branch. Keep it Preview-only and branch-scoped. Never fixture or backfill a missing protected response mirror; rerun native Diagnosis after the correctly configured deployment is live.
 
