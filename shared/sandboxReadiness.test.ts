@@ -21,7 +21,7 @@ test("Sandbox preparation points to Practicals and never to Trial", () => {
   });
 });
 
-test("Sandbox preparation remains blocked until all six practice accounts are available", () => {
+test("Sandbox preparation remains blocked until all three practice accounts are available", () => {
   const result = evaluateSandboxPreparationGate({
     docsComplete: true,
     transformationComplete: true,
@@ -31,7 +31,7 @@ test("Sandbox preparation remains blocked until all six practice accounts are av
   });
 
   assert.equal(result.readyForCapabilityReadiness, false);
-  assert.match(result.blockers.join(" "), /6 Sandbox practice accounts/);
+  assert.match(result.blockers.join(" "), /3 Sandbox practice accounts/);
   assert.equal(result.nextStage, "practicals");
 });
 
