@@ -949,8 +949,8 @@ async function ensureTrajectory(input: {
               existing.active_topic_key,
               EXISTS (
                 SELECT 1 FROM public.scheduled_sessions booked
-                 WHERE booked.student_id = existing.student_id
-                   AND booked.tutor_id = existing.tutor_id
+                 WHERE booked.student_id::text = existing.student_id::text
+                   AND booked.tutor_id::text = existing.tutor_id::text
                    AND booked.type = 'training'
                    AND booked.status IN ('confirmed', 'ready', 'live')
               ) AS has_confirmed_training_booking
