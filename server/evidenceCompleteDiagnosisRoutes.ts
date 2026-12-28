@@ -1416,7 +1416,7 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
       const authorityChanged = Boolean(pendingRun && !sameDiagnosisAuthority(pendingRun.decision, authority));
       if (authorityChanged) {
         await pool.query(`UPDATE ${RUN_TABLE} SET status='superseded', updated_at=NOW()
-          WHERE id=$1 AND status IN ('in_progress','blocked')`, [pendingRun.id]);
+          WHERE id::text=$1::text AND status IN ('in_progress','blocked')`, [pendingRun.id]);
       }
       const pendingHistory = pendingRun
         ? parseJsonValue<DiagnosisProbeResult[]>(pendingRun.probe_history, [])
@@ -1428,7 +1428,7 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
         ? await pool.query(`SELECT id, decision, session_context, activity_kind, scheduled_session_id, probe_history
             FROM ${RUN_TABLE}
             WHERE tutor_id::text=$1 AND student_id::text=$2 AND lower(topic)=lower($3)
-              AND status='completed' AND scheduled_session_id=$4
+              AND status='completed' AND scheduled_session_id::text=$4::text
             ORDER BY completed_at DESC NULLS LAST, updated_at DESC LIMIT 1`,
             [tutorId, studentId, topic, scheduledSessionId])
         : { rows: [] as any[] };
@@ -1445,7 +1445,7 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
       if (canRestoreCompletedRun) {
         if (emptyPendingRunForSameBooking) {
           await pool.query(`UPDATE ${RUN_TABLE} SET status='superseded', updated_at=NOW()
-            WHERE id=$1 AND status IN ('in_progress','blocked') AND probe_history='[]'::jsonb`,
+            WHERE id::text=$1::text AND status IN ('in_progress','blocked') AND probe_history='[]'::jsonb`,
             [pendingRun.id]);
         }
         const completedHistory = parseJsonValue<DiagnosisProbeResult[]>(completedRun.probe_history, []);
@@ -1605,7 +1605,7 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
         const existingRun = await loadDiagnosisRun(runId);
         if (!existingRun) {
           const pending = await pool.query(`SELECT id FROM ${RUN_TABLE} WHERE tutor_id::text=$1 AND student_id::text=$2
-            AND lower(topic)=lower($3) AND status IN ('in_progress','blocked') AND id<>$4 ORDER BY created_at ASC LIMIT 1`, [tutorId,studentId,topic,runId]);
+            AND lower(topic)=lower($3) AND status IN ('in_progress','blocked') AND id::text<>$4::text ORDER BY created_at ASC LIMIT 1`, [tutorId,studentId,topic,runId]);
           if (pending.rows[0]) return res.status(409).json({ message: "Resume the existing diagnosis and its preserved evidence before starting another run.", runId: pending.rows[0].id });
         }
         const storedHistoryForReplay = existingRun ? parseJsonValue<DiagnosisProbeResult[]>(existingRun.probe_history, []) : [];
@@ -1641,7 +1641,7 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
         if (existingRun && existingRun.status !== "completed" &&
             !sameDiagnosisAuthority(existingRun.decision, diagnosisAuthority)) {
           await pool.query(`UPDATE ${RUN_TABLE} SET status='superseded', updated_at=NOW()
-            WHERE id=$1 AND status IN ('in_progress','blocked')`, [runId]);
+            WHERE id::text=$1::text AND status IN ('in_progress','blocked')`, [runId]);
           return res.status(409).json({ message: "The parent report changed after diagnosis was opened. The previous run has been superseded; start again to use the latest parent report." });
         }
         if (existingRun) {
