@@ -154,10 +154,21 @@ const parseJsonValue = <T,>(value: unknown, fallback: T): T => {
 };
 
 type ParentDiagnosisAuthority = {
+  kind: "parent_report";
   topic: string;
   symptoms: string[];
   startingPhase: TopicPhase;
 };
+
+type SandboxEntryDiagnosisAuthority = {
+  kind: "sandbox_entry";
+  topic: string;
+  symptoms: string[];
+  startingPhase: TopicPhase;
+  scheduledSessionId: string;
+};
+
+type DiagnosisAuthority = ParentDiagnosisAuthority | SandboxEntryDiagnosisAuthority;
 
 const loadParentDiagnosisAuthority = async ({
   studentId, tutorId, topic,
@@ -182,29 +193,67 @@ const loadParentDiagnosisAuthority = async ({
     ? (recommendation as Record<string, unknown>).phase : recommendation;
   const startingPhase = tryParsePhase(String(recommendedPhase || ""))
     || recommendStartingPhaseFromSymptoms(symptoms).phase;
-  return { topic: key, symptoms, startingPhase };
+  return { kind: "parent_report", topic: key, symptoms, startingPhase };
 };
 
-const sameParentDiagnosisAuthority = (decision: unknown, authority: ParentDiagnosisAuthority): boolean => {
+const loadDiagnosisAuthority = async (input: {
+  studentId: string;
+  tutorId: string;
+  topic: string;
+  requestedKind: DiagnosisSessionKind;
+  scheduledSessionId?: string | null;
+}): Promise<DiagnosisAuthority | null> => {
+  const parentAuthority = await loadParentDiagnosisAuthority(input);
+  if (parentAuthority) return parentAuthority;
+  const scheduledSessionId = String(input.scheduledSessionId || "").trim();
+  if (input.requestedKind !== "sandbox_entry_diagnosis" || !scheduledSessionId) return null;
+
+  // An unobserved Sandbox topic has no parent-report signal. Its entry diagnosis
+  // starts from the neutral Clarity baseline and is authorized only by the
+  // existing confirmed Sandbox Training booking and Sandbox student checks.
+  const session = await resolveSessionContext({
+    tutorId: input.tutorId,
+    studentId: input.studentId,
+    scheduledSessionId,
+    requestedKind: "sandbox_entry_diagnosis",
+  });
+  if ((session as any).error) return null;
+  return {
+    kind: "sandbox_entry",
+    topic: input.topic,
+    symptoms: [],
+    startingPhase: "Clarity",
+    scheduledSessionId,
+  };
+};
+
+const sameDiagnosisAuthority = (decision: unknown, authority: DiagnosisAuthority): boolean => {
   const parsed = parseJsonValue<Record<string, unknown> | null>(decision, null);
-  const stored = parsed?.parentReportAuthority as
-    | { topic?: unknown; symptoms?: unknown; startingPhase?: unknown; version?: unknown } | undefined;
+  const field = authority.kind === "parent_report" ? "parentReportAuthority" : "sandboxEntryAuthority";
+  const stored = parsed?.[field] as
+    | { topic?: unknown; symptoms?: unknown; startingPhase?: unknown; version?: unknown; scheduledSessionId?: unknown } | undefined;
   if (!stored || stored.version !== 1) return false;
   const symptoms = Array.isArray(stored.symptoms) ? stored.symptoms.map(String) : [];
-  return String(stored.topic || "").trim().toLowerCase() === authority.topic.trim().toLowerCase()
+  const matches = String(stored.topic || "").trim().toLowerCase() === authority.topic.trim().toLowerCase()
     && String(stored.startingPhase || "") === authority.startingPhase
     && JSON.stringify(symptoms) === JSON.stringify(authority.symptoms);
+  return matches && (authority.kind === "parent_report" ||
+    String(stored.scheduledSessionId || "") === authority.scheduledSessionId);
 };
 
-const attachParentDiagnosisAuthority = (decision: Record<string, unknown>, authority: ParentDiagnosisAuthority) => ({
-  ...decision,
-  parentReportAuthority: {
-    version: 1,
-    topic: authority.topic,
-    symptoms: authority.symptoms,
-    startingPhase: authority.startingPhase,
-  },
-});
+const attachDiagnosisAuthority = (decision: Record<string, unknown>, authority: DiagnosisAuthority) => {
+  const field = authority.kind === "parent_report" ? "parentReportAuthority" : "sandboxEntryAuthority";
+  return {
+    ...decision,
+    [field]: {
+      version: 1,
+      topic: authority.topic,
+      symptoms: authority.symptoms,
+      startingPhase: authority.startingPhase,
+      ...(authority.kind === "sandbox_entry" ? { scheduledSessionId: authority.scheduledSessionId } : {}),
+    },
+  };
+};
 
 const requireTutor = (req: Request, res: Response): string | null => {
   const user = (req as any).dbUser;
@@ -1353,15 +1402,19 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
       const studentId = String(req.query.studentId || "").trim();
       const topic = String(req.query.topic || "").trim();
       const scheduledSessionId = String(req.query.scheduledSessionId || "").trim() || null;
+      const requestedKind = String(req.query.sessionContextKind || "").trim() === "sandbox_entry_diagnosis"
+        ? "sandbox_entry_diagnosis" : "intro";
       if (!studentId || !topic) return res.status(400).json({ message: "Student and topic are required." });
-      const authority = await loadParentDiagnosisAuthority({ studentId, tutorId, topic });
-      if (!authority) return res.status(409).json({ message: "The current parent-reported topic symptoms and starting recommendation could not be found. Refresh the student record before starting diagnosis." });
+      const authority = await loadDiagnosisAuthority({ studentId, tutorId, topic, requestedKind, scheduledSessionId });
+      if (!authority) return res.status(409).json({ message: requestedKind === "sandbox_entry_diagnosis"
+        ? "The confirmed Sandbox entry lesson could not be verified for this student."
+        : "The current parent-reported topic symptoms and starting recommendation could not be found. Refresh the student record before starting diagnosis." });
       const result = await pool.query(`SELECT id, decision, session_context, activity_kind, scheduled_session_id, probe_history FROM ${RUN_TABLE}
         WHERE tutor_id::text=$1 AND student_id::text=$2 AND lower(topic)=lower($3)
           AND status IN ('in_progress','blocked') ORDER BY created_at ASC LIMIT 1`, [tutorId,studentId,topic]);
       const pendingRun = result.rows[0];
-      const parentReportChanged = Boolean(pendingRun && !sameParentDiagnosisAuthority(pendingRun.decision, authority));
-      if (parentReportChanged) {
+      const authorityChanged = Boolean(pendingRun && !sameDiagnosisAuthority(pendingRun.decision, authority));
+      if (authorityChanged) {
         await pool.query(`UPDATE ${RUN_TABLE} SET status='superseded', updated_at=NOW()
           WHERE id=$1 AND status IN ('in_progress','blocked')`, [pendingRun.id]);
       }
@@ -1387,8 +1440,8 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
         pendingHistory.length === 0,
       );
       const canRestoreCompletedRun = completedRun &&
-        sameParentDiagnosisAuthority(completedRun.decision, authority) &&
-        (!pendingRun || parentReportChanged || emptyPendingRunForSameBooking);
+        sameDiagnosisAuthority(completedRun.decision, authority) &&
+        (!pendingRun || authorityChanged || emptyPendingRunForSameBooking);
       if (canRestoreCompletedRun) {
         if (emptyPendingRunForSameBooking) {
           await pool.query(`UPDATE ${RUN_TABLE} SET status='superseded', updated_at=NOW()
@@ -1407,10 +1460,10 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
           activityKind: completedRun.activity_kind || null,
           startingPhase: authority.startingPhase,
           topicSymptoms: authority.symptoms,
-          parentReportChanged: false,
+          authorityChanged: false,
         });
       }
-      const pendingSessionContextKind = pendingRun && !parentReportChanged
+      const pendingSessionContextKind = pendingRun && !authorityChanged
         ? diagnosisSessionKindForPendingRun({
             decision: parseJsonValue(pendingRun.decision, null),
             historyLength: pendingHistory.length,
@@ -1419,12 +1472,12 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
           })
         : null;
       return res.json({
-        runId: parentReportChanged ? null : pendingRun?.id || null,
+        runId: authorityChanged ? null : pendingRun?.id || null,
         sessionContextKind: pendingSessionContextKind,
-        activityKind: parentReportChanged ? null : pendingRun?.activity_kind || null,
+        activityKind: authorityChanged ? null : pendingRun?.activity_kind || null,
         startingPhase: authority.startingPhase,
         topicSymptoms: authority.symptoms,
-        parentReportChanged,
+        authorityChanged,
       });
     } catch (error) { return res.status(500).json({ message: "The pending diagnosis could not be restored." }); }
   });
@@ -1539,10 +1592,14 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
           return res.status(403).json({ message: "Accept this assignment before running diagnosis" });
         }
 
-        const parentAuthority = await loadParentDiagnosisAuthority({ studentId, tutorId, topic });
-        if (!parentAuthority) return res.status(409).json({ message: "The current parent-reported topic symptoms and starting recommendation could not be found. Refresh the student record before starting diagnosis." });
-        if (startingPhase !== parentAuthority.startingPhase) {
-          return res.status(409).json({ message: "The parent report has changed. Restart diagnosis so the latest parent-reported starting signal is used." });
+        const diagnosisAuthority = await loadDiagnosisAuthority({ studentId, tutorId, topic, requestedKind, scheduledSessionId });
+        if (!diagnosisAuthority) return res.status(409).json({ message: requestedKind === "sandbox_entry_diagnosis"
+          ? "The confirmed Sandbox entry lesson could not be verified for this student."
+          : "The current parent-reported topic symptoms and starting recommendation could not be found. Refresh the student record before starting diagnosis." });
+        if (startingPhase !== diagnosisAuthority.startingPhase) {
+          return res.status(409).json({ message: diagnosisAuthority.kind === "parent_report"
+            ? "The parent report has changed. Restart diagnosis so the latest parent-reported starting signal is used."
+            : "The Sandbox entry diagnosis must start from its neutral Clarity baseline." });
         }
 
         const existingRun = await loadDiagnosisRun(runId);
@@ -1582,7 +1639,7 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
           !!scheduledSessionId &&
           String(existingRun.scheduled_session_id || "") === scheduledSessionId;
         if (existingRun && existingRun.status !== "completed" &&
-            !sameParentDiagnosisAuthority(existingRun.decision, parentAuthority)) {
+            !sameDiagnosisAuthority(existingRun.decision, diagnosisAuthority)) {
           await pool.query(`UPDATE ${RUN_TABLE} SET status='superseded', updated_at=NOW()
             WHERE id=$1 AND status IN ('in_progress','blocked')`, [runId]);
           return res.status(409).json({ message: "The parent report changed after diagnosis was opened. The previous run has been superseded; start again to use the latest parent report." });
@@ -1803,7 +1860,7 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
             : existingRun?.session_context || sessionResult.sessionContext,
           status: runStatus,
           probeHistory: replay.state.probeHistory,
-          decision: attachParentDiagnosisAuthority(diagnosisDecisionWithContext(replay.decision, continuationContext, previousDecision), parentAuthority),
+          decision: attachDiagnosisAuthority(diagnosisDecisionWithContext(replay.decision, continuationContext, previousDecision), diagnosisAuthority),
           timingPolicyVersion: 1,
           timingAuthorityContractId: effectiveTimingContractId,
           timingAuthorityBaselineSeconds: effectiveTimingBaselineSeconds,
@@ -1845,7 +1902,7 @@ export function registerEvidenceCompleteDiagnosisRoutes(app: Express) {
             : existingRun?.session_context || sessionResult.sessionContext,
           status: "completed",
           probeHistory: replay.state.probeHistory,
-          decision: attachParentDiagnosisAuthority(diagnosisDecisionWithContext(replay.decision, continuationContext, previousDecision), parentAuthority),
+          decision: attachDiagnosisAuthority(diagnosisDecisionWithContext(replay.decision, continuationContext, previousDecision), diagnosisAuthority),
           sourceDrillId: runId,
           completedAt: finalized.observedAt,
           timingPolicyVersion: 1,

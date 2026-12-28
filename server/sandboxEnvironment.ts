@@ -944,7 +944,16 @@ async function ensureTrajectory(input: {
       ].join(":"),
     );
     const existingProfileSeeds = await client.query(
-      `SELECT truth.trajectory_seed, truth.continuity_tags
+      `SELECT truth.trajectory_seed, truth.continuity_tags,
+              truth.behavior_model_version, existing.specialist_phase,
+              existing.active_topic_key,
+              EXISTS (
+                SELECT 1 FROM public.scheduled_sessions booked
+                 WHERE booked.student_id = existing.student_id
+                   AND booked.tutor_id = existing.tutor_id
+                   AND booked.type = 'training'
+                   AND booked.status IN ('confirmed', 'ready', 'live')
+              ) AS has_confirmed_training_booking
          FROM public.specialist_sandbox_trajectories existing
          JOIN private.specialist_sandbox_trajectory_truth truth
            ON truth.trajectory_id = existing.id
@@ -991,12 +1000,26 @@ async function ensureTrajectory(input: {
       preferredProfiles = eligible.filter(id => counts.get(id) === least);
     }
     const activeSeeds = existingProfileSeeds.rows.map(row => String(row.trajectory_seed));
-    // Reserve authentic prerequisite-bearing development capacity at first
-    // allocation, regardless of counters. Never reseed an existing learner.
+    // Recovery availability requires an authored challenge on a currently
+    // booked, active-topic trajectory. A historical profile or an unstarted
+    // booking is not usable capacity. Keep every seed for uniqueness and
+    // profile balancing, but reserve Recovery only against an eligible lesson.
+    const eligibleRecoverySeeds = existingProfileSeeds.rows.flatMap(row => {
+      const tags = jsonStringArray(row.continuity_tags);
+      const activeTopicKey = sandboxTopicKey(String(row.active_topic_key || ""));
+      if (!row.has_confirmed_training_booking || Number(row.behavior_model_version) !== 2 ||
+          !activeTopicKey || !hasSandboxDevelopmentPlan(tags) ||
+          !hasSandboxRecoveryContinuation(tags)) return [];
+      const phase = String(row.specialist_phase) as TopicPhase;
+      const completedLessons = sandboxDevelopmentLessons(tags, activeTopicKey, phase);
+      return sandboxDevelopmentRecoveryLesson({
+        seed: String(row.trajectory_seed), completedLessons, recoveryCoverageUnmet: true,
+      }) ? [String(row.trajectory_seed)] : [];
+    });
     const trajectorySeed = selectSandboxBehaviorProfileSeed({
       baseSeed: baseTrajectorySeed,
       preferredProfiles: developmentPlan
-        ? sandboxPrerequisiteAllocationPreference({ activeSeeds, otherwisePreferred: preferredProfiles })
+        ? sandboxPrerequisiteAllocationPreference({ activeSeeds: eligibleRecoverySeeds, otherwisePreferred: preferredProfiles })
         : preferredProfiles,
       existingSeeds: activeSeeds,
     });
@@ -2014,6 +2037,7 @@ async function planNextRep(input: {
       });
     const targetPrerequisiteOpportunity = developmentPlanEligible &&
       phase !== "Clarity" &&
+      getTrainingPrerequisiteSentinelDefinition(phase) !== null &&
       qualification?.sourceStatus === "available" &&
       prerequisiteRequirement != null && !prerequisiteRequirement.met;
     const developmentTopicKey = sandboxTopicKey(input.bundle.trajectory.active_topic_key);
