@@ -227,6 +227,11 @@
       "path": "migrations/20261209083000_sandbox_rep_prescriptions.sql",
       "description": "Create private, server-owned Sandbox rep prescriptions and submission receipts. Existing evidence and sessions are preserved.",
       "risk": "additive"
+    },
+    {
+      "path": "migrations/20261218_practicals_service_readiness_production_v1.sql",
+      "description": "Add only the Service Readiness fields and TD review guards to The Hub's existing Practical tables; enforce private 90-day recording-link retirement through a restricted daily pg_cron job. Does not install a Practical case bank.",
+      "risk": "destructive"
     }
   ],
   "previewOnlyMigrations": [
@@ -241,6 +246,10 @@
     {
       "path": "migrations/20261111043902_reconcile_scheduled_sessions_view_security.sql",
       "description": "Restore Capability Proof's scheduled_sessions_with_names view to the The Hub security contract: security_invoker=true, no PUBLIC/anon/authenticated privileges, service_role SELECT only. Applied only to Preview because The Hub already has the intended configuration; explicitly excluded from Production promotion."
+    },
+    {
+      "path": "migrations/20261209_practicals_service_readiness_v1.sql",
+      "description": "Preview-specific Service Readiness transition and review guards. Kept isolated; Production uses the separately reviewed production-compatible migration and does not receive the hidden case-bank schema."
     }
   ],
   "migrationBatches": {
@@ -262,6 +271,9 @@
     ],
     "sandbox_rep_prescriptions": [
       "migrations/20261209083000_sandbox_rep_prescriptions.sql"
+    ],
+    "practicals_service_readiness": [
+      "migrations/20261218_practicals_service_readiness_production_v1.sql"
     ]
   }
 }

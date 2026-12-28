@@ -8,6 +8,7 @@ import {
   validateCaseReviews,
   validatePracticalVideoVerification,
   type PracticalCaseReview,
+  type PracticalVideoProof,
   type PracticalVideoVerification,
 } from "@shared/practicalBenchmarkPolicy";
 import { apiRequest } from "@/lib/queryClient";
@@ -29,15 +30,17 @@ type ReviewQueueItem = {
   tutorId: string;
   specialistName: string;
   podName: string | null;
-  proofKey: "prepare" | "execute" | "evidence";
+  proofKey: "service_readiness" | "prepare" | "execute" | "evidence";
   proofVersion: number;
   rubricVersion: number;
   reviewRubric: CapabilityPracticalReviewRubric;
   attemptNumber: number;
-  artifactUrl: string;
+  artifactUrl: string | null;
   artifactType: "screen_voice" | "screen_video" | "video";
   declaration: Record<string, string>;
   recordingDurationSeconds:number;
+  recordingRetentionDays:number;
+  recordingLinkExpiresAt:string|null;
   benchmark:{
     reference:string;bankVersion:number;proofVersion:number;attemptNumber:number;
     startedAt:string;completedAt:string|null;completed:boolean;
@@ -58,9 +61,28 @@ type CriterionDraft = {
 };
 
 function proofTitle(key: ReviewQueueItem["proofKey"]) {
+  if (key === "service_readiness") return "Service Readiness Practical";
   if (key === "prepare") return "Practical 1 - Prepare";
   if (key === "execute") return "Practical 2 - Execute";
   return "Practical 3 - Evidence";
+}
+
+function emptyVideoChecks() {
+  return {
+    recordingContinuous: false,
+    recordingBeginsBeforeReveal: false,
+    recordingBeginsBeforeWalkthrough: false,
+    allThreeCasesVisible: false,
+    requiredDemonstrationSegmentsVisible: false,
+    environmentAndToolsVisible: false,
+    specialistScreenFaceVoiceObservable: false,
+    recordingConsentVerified: false,
+    recordingAccessRestricted: false,
+    noRealStudentDataOrBystanders: false,
+    recordingRetentionConfirmed: false,
+    flaggedCutOrManipulation: false,
+    flaggedTechnicalInterruption: false,
+  };
 }
 
 function declarationLabel(key: string) {
@@ -70,7 +92,8 @@ function declarationLabel(key: string) {
     .replace(/^./, (value) => value.toUpperCase());
 }
 
-function linkHost(url: string) {
+function linkHost(url: string | null) {
+  if (!url) return "retired after the 90-day window";
   try {
     return new URL(url).hostname;
   } catch {
@@ -119,14 +142,7 @@ export default function CapabilityPracticalReview() {
   const [caseDrafts,setCaseDrafts]=useState<Record<string,{judgment:""|"clear"|"partial"|"fail";observedEvidence:string;videoTraceMatched:boolean}>>({});
   const [durationMinutes,setDurationMinutes]=useState("");
   const [durationSeconds,setDurationSeconds]=useState("0");
-  const [videoChecks,setVideoChecks]=useState({
-    recordingContinuous:false,recordingBeginsBeforeReveal:false,
-    allThreeCasesVisible:false,environmentAndToolsVisible:false,
-    specialistScreenFaceVoiceObservable:false,
-      recordingConsentVerified:false,recordingAccessRestricted:false,
-      noRealStudentDataOrBystanders:false,
-    flaggedCutOrManipulation:false,flaggedTechnicalInterruption:false,
-  });
+  const [videoChecks,setVideoChecks]=useState(emptyVideoChecks);
 
   const queueQuery = useQuery<{ queue: ReviewQueueItem[] }>({
     queryKey: ["capability-practical-review-queue"],
@@ -142,6 +158,8 @@ export default function CapabilityPracticalReview() {
     () => queueQuery.data?.queue.find((item) => item.evidenceId === selectedEvidenceId) || null,
     [queueQuery.data?.queue, selectedEvidenceId],
   );
+  const isReadinessPractical = selected?.proofKey === "service_readiness";
+  const recordingLinkExpired = Boolean(selected?.recordingLinkExpiresAt && new Date(selected.recordingLinkExpiresAt).getTime() <= Date.now());
 
   const clearDecision = () => {
     setCriterionDrafts({});
@@ -150,14 +168,7 @@ export default function CapabilityPracticalReview() {
     setCaseDrafts({});
     setDurationMinutes("");
     setDurationSeconds("0");
-    setVideoChecks({
-      recordingContinuous:false,recordingBeginsBeforeReveal:false,
-      allThreeCasesVisible:false,environmentAndToolsVisible:false,
-      specialistScreenFaceVoiceObservable:false,
-      recordingConsentVerified:false,recordingAccessRestricted:false,
-      noRealStudentDataOrBystanders:false,
-      flaggedCutOrManipulation:false,flaggedTechnicalInterruption:false,
-    });
+    setVideoChecks(emptyVideoChecks());
   };
 
   const openEvidence = (item: ReviewQueueItem) => {
@@ -168,14 +179,7 @@ export default function CapabilityPracticalReview() {
     setCaseDrafts(Object.fromEntries((item.benchmark?.history||[]).map(c=>[c.caseKey,{judgment:"",observedEvidence:"",videoTraceMatched:false}])));
     setDurationMinutes("");
     setDurationSeconds("0");
-    setVideoChecks({
-      recordingContinuous:false,recordingBeginsBeforeReveal:false,
-      allThreeCasesVisible:false,environmentAndToolsVisible:false,
-      specialistScreenFaceVoiceObservable:false,
-      recordingConsentVerified:false,recordingAccessRestricted:false,
-      noRealStudentDataOrBystanders:false,
-      flaggedCutOrManipulation:false,flaggedTechnicalInterruption:false,
-    });
+    setVideoChecks(emptyVideoChecks());
   };
 
   const criterionJudgments = useMemo<CapabilityPracticalCriterionReviewInput[]>(() => {
@@ -216,20 +220,44 @@ export default function CapabilityPracticalReview() {
     const draft=caseDrafts[caseKey];
     return draft?.judgment?[{caseKey,judgment:draft.judgment,observedEvidence:draft.observedEvidence.trim(),videoTraceMatched:draft.videoTraceMatched}]:[];
   });
-  const caseReviewsValid=selected?.benchmark?.completed===true &&
-    validateCaseReviews(caseKeys,benchmarkCaseReviews).length===0;
+  const caseReviewsValid = isReadinessPractical || (selected?.benchmark?.completed === true &&
+    validateCaseReviews(caseKeys,benchmarkCaseReviews).length === 0);
   const observedSeconds=Number(durationMinutes)*60+Number(durationSeconds);
   const videoTimeValid=durationMinutes.trim()!==""&&durationSeconds.trim()!==""&&
     Number.isInteger(Number(durationMinutes))&&Number(durationMinutes)>=0&&
     Number.isInteger(Number(durationSeconds))&&Number(durationSeconds)>=0&&Number(durationSeconds)<60;
   const videoVerification:PracticalVideoVerification={...videoChecks,observedDurationSeconds:observedSeconds};
   const videoProblems=selected&&videoTimeValid
-    ?validatePracticalVideoVerification(selected.proofKey,videoVerification)
+    ?validatePracticalVideoVerification(selected.proofKey as PracticalVideoProof,videoVerification)
     :["Confirm actual full-length video duration."];
   const videoMatchesDeclaration=selected&&Math.abs(observedSeconds-selected.recordingDurationSeconds)<=10;
   const videoCanApprove=videoProblems.length===0&&videoMatchesDeclaration===true;
   const remediationSummaryRequired = derivedPreview !== null && derivedPreview.outcome !== "approved";
   const feedbackValid = !remediationSummaryRequired || feedback.trim().length >= 20;
+  const videoCheckLabels: Array<[keyof typeof videoChecks, string]> = [
+    ["recordingContinuous", "No edits, cuts, pauses, splices or missing intervals were observed."],
+    ...(isReadinessPractical === true
+      ? [
+          ["recordingBeginsBeforeWalkthrough", "Recording visibly began before the Service Readiness walkthrough began."],
+          ["requiredDemonstrationSegmentsVisible", "All six required readiness demonstration segments are observable."],
+        ] as Array<[keyof typeof videoChecks, string]>
+      : [
+          ["recordingBeginsBeforeReveal", "Recording visibly began before the first case appeared."],
+          ["allThreeCasesVisible", "All three issued case references and responses are visible."],
+        ] as Array<[keyof typeof videoChecks, string]>),
+    ["environmentAndToolsVisible", "Actual functional delivery environment, tools, work surface, camera and microphone are observable."],
+    ["specialistScreenFaceVoiceObservable", "Screen, Specialist conduct/face and voice are sufficiently observable to assess."],
+    ["recordingConsentVerified", isReadinessPractical
+      ? "At the start of the video, the Specialist states that consent was given before recording and the prior consent declaration agrees."
+      : "The Specialist explicitly agreed to assessment recording before the walkthrough or first case began."],
+    ["recordingAccessRestricted", "I confirmed private access to this original recording, restricted to the assigned TD and authorised evidence review; it is not publicly shared."],
+    ["noRealStudentDataOrBystanders", "I verified no real student records, family members or unrelated private spaces appear in the recording."],
+    ...(isReadinessPractical === true
+      ? [["recordingRetentionConfirmed", "The Specialist acknowledges 90-day original retention followed by deletion from the hosting service."]] as Array<[keyof typeof videoChecks, string]>
+      : []),
+    ["flaggedCutOrManipulation", "Red flag: suspected edit, missing footage, cut or manipulated recording."],
+    ["flaggedTechnicalInterruption", "Red flag: technical interruption obscured required evidence."],
+  ];
 
   const reviewMutation = useMutation({
     mutationFn: async () => {
@@ -237,11 +265,13 @@ export default function CapabilityPracticalReview() {
       if (!allJudged) throw new Error("Judge every rubric criterion before submitting the review.");
       if (!notesValid) throw new Error("Every Partial or Fail judgment needs at least 20 characters of observed evidence.");
       if (!derivedPreview) throw new Error("The rubric result could not be derived from the current judgments.");
-      if(!caseReviewsValid)throw new Error("Review every issued benchmark case and cite its directly observable video evidence.");
+      if(!caseReviewsValid)throw new Error("Review each issued benchmark case and cite directly observable video evidence.");
       if(!videoTimeValid)throw new Error("Enter the actual full video duration as observed by the TD.");
       if(derivedPreview.outcome==="approved" &&
         (!videoCanApprove||benchmarkCaseReviews.some(c=>c.judgment!=="clear"||!c.videoTraceMatched)))
-        throw new Error("Approval requires all three cases Clear, intact continuous video, no interruptions, demonstrated setup and matching duration. Mark a failed criterion when the evidence does not support approval.");
+        throw new Error(isReadinessPractical
+          ? "Approval requires every readiness demonstration segment, intact continuous video, no interruptions, demonstrated setup and matching duration. Mark a failed criterion when the evidence does not support approval."
+          : "Approval requires all three cases Clear, intact continuous video, no interruptions, demonstrated setup and matching duration. Mark a failed criterion when the evidence does not support approval.");
       if(videoChecks.flaggedCutOrManipulation && derivedPreview.outcome!=="integrity_review")
         throw new Error("Suspected cuts or manipulation require an integrity-critical Fail, not an ordinary repeat.");
       if (selected.proofKey==="execute" && !traceMatched) throw new Error("Verify the server trace, challenge reference and demonstration recording before review.");
@@ -294,7 +324,7 @@ export default function CapabilityPracticalReview() {
           <p className="text-sm font-medium text-muted-foreground">Specialist Development</p>
           <h1 className="mt-1 text-3xl font-bold tracking-tight">Practicals review queue</h1>
           <p className="mt-2 max-w-3xl text-muted-foreground">
-            Compare the permanent, system-assigned Execute transcript with the recording. Judge observable execution against the frozen rubric; the system derives the outcome.
+            Review the original recording against its frozen observable rubric. The system derives the outcome; every judgment must be supported by conduct visible in the video.
           </p>
         </div>
 
@@ -347,15 +377,15 @@ export default function CapabilityPracticalReview() {
                   <Alert>
                     <ExternalLink className="h-4 w-4" />
                     <AlertDescription>
-                      Recording is hosted externally at <span className="font-medium">{linkHost(selected.artifactUrl)}</span>. Verify that it shows only the sandbox scenario before relying on it.
+                      {selected.artifactUrl ? <>The recording link points to <span className="font-medium">{linkHost(selected.artifactUrl)}</span>.</> : <>The RI-OS recording link has been retired.</>} The link expires {selected.recordingLinkExpiresAt ? new Date(selected.recordingLinkExpiresAt).toLocaleDateString("en-ZA", { timeZone: "Africa/Johannesburg" }) : "90 days after submission"}. Verify private TD access, the declared 90-day original retention rule and that no real learner data or unrelated people are exposed.
                     </AlertDescription>
                   </Alert>
 
-                  <Button asChild variant="outline">
+                  {selected.artifactUrl && !recordingLinkExpired ? <Button asChild variant="outline">
                     <a href={selected.artifactUrl} target="_blank" rel="noopener noreferrer">
                       Open practical recording <ExternalLink className="ml-2 h-4 w-4" />
                     </a>
-                  </Button>
+                  </Button> : <Alert variant="destructive"><AlertCircle className="h-4 w-4"/><AlertDescription>The original review link is unavailable or past its 90-day expiry, so this video cannot be approved from the current evidence.</AlertDescription></Alert>}
 
                   <div className="space-y-3">
                     <h2 className="font-semibold">Specialist declaration</h2>
@@ -397,7 +427,7 @@ export default function CapabilityPracticalReview() {
                     </div>
                   ) : null}
 
-                  <div className="space-y-4 border-t pt-5">
+                  {!isReadinessPractical && <div className="space-y-4 border-t pt-5">
                     <h2 className="font-semibold">Shared benchmark: case-by-case comparison</h2>
                     <p className="text-sm text-muted-foreground">
                       These same frozen cases and versions are issued to every Specialist. Judge the observed response to each exact case, not a general impression of the recording.
@@ -462,27 +492,16 @@ export default function CapabilityPracticalReview() {
                         </div>;
                       })
                     }
-                  </div>
+                  </div>}
                   <div className="space-y-3 border-t pt-5">
                     <h2 className="font-semibold">Original recording integrity and delivery setup</h2>
-                    <p className="text-sm">TD must inspect the complete original-length video, including preparation before the first case reveal. Judge functional working conditions and needed tools, not the Specialist's home, décor or wealth.</p>
-                    <p className="text-xs text-muted-foreground">Specialist declared {selected.recordingDurationSeconds}s. Match the entire video to issued case actions and timestamps. Duration is for calibration, not a fixed pass/fail threshold.</p>
+                    <p className="text-sm">Inspect the complete original-length video, including the setup and preparation before the walkthrough begins. Judge functional working conditions and needed tools, not the Specialist's home, décor or wealth.</p>
+                    <p className="text-xs text-muted-foreground">Specialist declared {selected.recordingDurationSeconds}s. Match the complete demonstration to the original video. Duration is for calibration, not a fixed pass/fail threshold.</p>
                     <div className="flex flex-wrap gap-3">
                       <label className="block text-sm">Observed minutes<input type="number" min="0" value={durationMinutes} onChange={e=>setDurationMinutes(e.target.value)} className="mt-1 block w-32 rounded-md border bg-background p-2"/></label>
                       <label className="block text-sm">Observed seconds<input type="number" min="0" max="59" value={durationSeconds} onChange={e=>setDurationSeconds(e.target.value)} className="mt-1 block w-32 rounded-md border bg-background p-2"/></label>
                     </div>
-                    {([
-                      ["recordingContinuous","No edits, cuts, pauses, splices or missing intervals were observed."],
-                      ["recordingBeginsBeforeReveal","Recording visibly began before the first case appeared."],
-                      ["allThreeCasesVisible","All three issued case references and responses are visible."],
-                      ["environmentAndToolsVisible","Actual functional delivery environment, tools, work surface, camera and microphone are observable."],
-                      ["specialistScreenFaceVoiceObservable","Screen, Specialist conduct/face and voice are sufficiently observable to assess."],
-                      ["recordingConsentVerified","The original recording had explicit Specialist consent before the first case was revealed."],
-                      ["recordingAccessRestricted","I confirmed private access to this original recording, restricted to the assigned TD and authorised evidence review; it is not publicly shared."],
-                      ["noRealStudentDataOrBystanders","I verified no real student records, family members or unrelated private spaces appear in the recording."],
-                      ["flaggedCutOrManipulation","Red flag: suspected edit, missing footage, cut or manipulated recording."],
-                      ["flaggedTechnicalInterruption","Red flag: technical interruption obscured required evidence."],
-                    ] as [keyof typeof videoChecks,string][]).map(([key,label])=>
+                    {videoCheckLabels.map(([key,label])=>
                       <label key={key} className="flex items-start gap-2 text-sm">
                         <input type="checkbox" checked={videoChecks[key]} onChange={e=>setVideoChecks(p=>({...p,[key]:e.target.checked}))}/>
                         {label}

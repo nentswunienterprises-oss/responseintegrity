@@ -22,8 +22,11 @@ export function derivePracticalCompletionGate(input: {
   proofs: readonly PracticalCompletionProof[];
   tdDecision?: PracticalCompletionDecision | null;
 }) {
-  const allApproved = input.proofs.length === 3 &&
-    new Set(input.proofs.map(p => p.key)).size === 3 &&
+  const keys = input.proofs.map((proof) => proof.key).sort();
+  const currentAssessment = keys.length === 1 && keys[0] === "service_readiness";
+  const historicalAssessment = keys.length === 3 &&
+    JSON.stringify(keys) === JSON.stringify(["evidence", "execute", "prepare"]);
+  const allApproved = (currentAssessment || historicalAssessment) &&
     input.proofs.every(p => p.status === "approved" && !!p.evidenceId);
   const evidenceMatches = allApproved && input.proofs.every(p =>
     input.tdDecision?.proof_evidence_ids?.[p.key] === p.evidenceId,

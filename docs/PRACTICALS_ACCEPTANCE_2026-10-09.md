@@ -1,5 +1,7 @@
 # Practicals acceptance — 9 October 2026
 
+> **Superseded for new attempts on 9 December 2026.** The active Service Readiness Practical is one recorded walkthrough and one assigned-TD rubric review. This file is retained as the historical acceptance record for the retired three-proof/case-bank design. See the Response Integrity-OS implementation source of truth for the current contract.
+
 STATUS: Engineering branch only. The Hub migration has not been applied. No real Specialist progressed. Production acceptance not claimed.
 
 Pathway: Application -> Training -> Sandbox -> Practicals -> Trial -> Certification -> Certified Live.

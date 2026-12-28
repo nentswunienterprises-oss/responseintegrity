@@ -31,10 +31,10 @@ const practicalSubmissionSchema = z.object({
   declaration: z.record(z.string(), z.unknown()),
   noRealStudentDataConfirmed: z.literal(true),
   executeChallengeId: z.string().uuid().optional(),
-  benchmarkRunId: z.string().uuid(),
+  benchmarkRunId: z.string().uuid().optional(),
   recording: z.object({
     durationSeconds: z.number().int().positive(),
-    recordingStartedBeforeReveal: z.literal(true),
+    recordingStartedBeforeWalkthrough: z.literal(true),
     continuousUneditedRecording: z.literal(true),
     setupToolsDemonstrated: z.literal(true),
   }).strict(),
@@ -54,14 +54,19 @@ const practicalReviewSchema = z.object({
     judgment: z.enum(["clear","partial","fail"]),
     observedEvidence: z.string().trim().min(30).max(2000),
     videoTraceMatched: z.boolean(),
-  }).strict()).length(3),
+  }).strict()).optional(),
   videoVerification: z.object({
     observedDurationSeconds:z.number().int().positive(),
-    recordingContinuous:z.boolean(),recordingBeginsBeforeReveal:z.boolean(),
-    allThreeCasesVisible:z.boolean(),environmentAndToolsVisible:z.boolean(),
+    recordingContinuous:z.boolean(),
+    recordingBeginsBeforeReveal:z.boolean().optional(),
+    recordingBeginsBeforeWalkthrough:z.boolean().optional(),
+    allThreeCasesVisible:z.boolean().optional(),
+    requiredDemonstrationSegmentsVisible:z.boolean().optional(),
+    environmentAndToolsVisible:z.boolean(),
     specialistScreenFaceVoiceObservable:z.boolean(),
     recordingConsentVerified:z.boolean(),recordingAccessRestricted:z.boolean(),
     noRealStudentDataOrBystanders:z.boolean(),
+    recordingRetentionConfirmed:z.boolean().optional(),
     flaggedCutOrManipulation:z.boolean(),flaggedTechnicalInterruption:z.boolean(),
   }).strict(),
 }).strict();
@@ -150,7 +155,7 @@ export function registerCapabilityPracticalEvidenceRoutes(app: Express) {
           declaration: payload.declaration,
           noRealStudentDataConfirmed: payload.noRealStudentDataConfirmed,
           executeChallengeId: payload.executeChallengeId || null,
-          benchmarkRunId: payload.benchmarkRunId,
+          benchmarkRunId: payload.benchmarkRunId || null,
           recording: payload.recording as PracticalRecordingDeclaration,
         });
 
@@ -359,7 +364,7 @@ export function registerCapabilityPracticalEvidenceRoutes(app: Express) {
           criterionJudgments: payload.criterionJudgments as CapabilityPracticalCriterionReviewInput[],
           feedback: payload.feedback,
           executeTraceVideoVerified: payload.executeTraceVideoVerified===true,
-          benchmarkCaseReviews: payload.benchmarkCaseReviews as PracticalCaseReview[],
+          benchmarkCaseReviews: (payload.benchmarkCaseReviews || []) as PracticalCaseReview[],
           videoVerification: payload.videoVerification as PracticalVideoVerification,
         });
 

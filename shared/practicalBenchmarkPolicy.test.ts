@@ -31,6 +31,19 @@ test("a complete video needs positive whole-second duration and real continuity 
     {...declaration,setupToolsDemonstrated:false},
   ])assert.ok(validatePracticalRecordingDeclaration("prepare",failure).length>0);
 });
+test("Service Readiness records a continuous walkthrough and requires TD retention verification",()=>{
+ const declaration={durationSeconds:800,recordingStartedBeforeWalkthrough:true,
+   continuousUneditedRecording:true,setupToolsDemonstrated:true};
+ assert.deepEqual(validatePracticalRecordingDeclaration("service_readiness",declaration),[]);
+ assert.ok(validatePracticalRecordingDeclaration("service_readiness",{...declaration,recordingStartedBeforeWalkthrough:false}).length>0);
+ const checks={observedDurationSeconds:800,recordingContinuous:true,recordingBeginsBeforeWalkthrough:true,
+   requiredDemonstrationSegmentsVisible:true,environmentAndToolsVisible:true,
+   specialistScreenFaceVoiceObservable:true,recordingConsentVerified:true,recordingAccessRestricted:true,
+   noRealStudentDataOrBystanders:true,recordingRetentionConfirmed:true,
+   flaggedCutOrManipulation:false,flaggedTechnicalInterruption:false};
+ assert.deepEqual(validatePracticalVideoVerification("service_readiness",checks),[]);
+ assert.ok(validatePracticalVideoVerification("service_readiness",{...checks,recordingRetentionConfirmed:false}).length>0);
+});
 test("TD must record a comparable, complete judgment for every exact fixed case",()=>{
   const keys=["prepare.clarity_state","prepare.se_drill","prepare.tps_preflight"];
   const reviews=keys.map(caseKey=>({caseKey,judgment:"clear" as const,observedEvidence:"The recording shows specific, directly observable conduct with the issued case.",videoTraceMatched:true}));

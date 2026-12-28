@@ -122,7 +122,10 @@ test("Boundaries: server chooses case, stores private plan, enforces three-turn 
  assert.match(migration,/REVOKE ALL ON private\.specialist_practical_execute_challenge_truth FROM PUBLIC,anon,authenticated/);
  assert.match(migration,/CREATE UNIQUE INDEX IF NOT EXISTS uq_practical_execute_link/);
  assert.match(migration,/trg_validate_practical_execute_link/);
- assert.match(practicals,/assertCompletedExecuteChallenge/);
+ const practicalExecute=readFileSync("server/practicalExecuteChallenge.ts","utf8");
+ assert.match(practicalExecute,/export async function assertCompletedExecuteChallenge/);
+ assert.match(practicals,/getExecuteChallengeForTd/);
+ assert.match(practicals,/Only the integrated Service Readiness Practical is currently issued/);
  assert.match(practicals,/anyCritical && derived.outcome !== "integrity_review"/);
  assert.match(practicals,/executeTraceVideoVerified !== true/);
  assert.match(practicals,/no_rescue_condition_broken/);

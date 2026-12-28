@@ -22,6 +22,7 @@ on:
           - parent_qualification_part3_understanding
           - scheduled_session_notifications
           - sandbox_rep_prescriptions
+          - practicals_service_readiness
       confirmation:
         description: "For apply, type THE_HUB exactly"
         required: false

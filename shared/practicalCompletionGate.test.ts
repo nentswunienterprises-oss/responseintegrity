@@ -41,3 +41,13 @@ test("Three approved proofs alone cannot open Trial: current entry and TD sign-o
   const valid=derivePracticalCompletionGate({entryReady:true,proofs,tdDecision});
   assert.equal(valid.readyForTrial,true);
 });
+
+test("one approved Service Readiness proof plus its assigned TD completion opens the current gate",()=>{
+  const serviceReadiness=[{key:"service_readiness",version:1,evidenceId:"readiness-e1",status:"approved"}];
+  const decision={decision:"approved",proof_evidence_ids:{service_readiness:"readiness-e1"}};
+  assert.deepEqual(derivePracticalCompletionGate({entryReady:true,proofs:serviceReadiness,tdDecision:decision}),{
+    allApproved:true,complete:true,readyForTDCompletionReview:true,readyForTrial:true,
+  });
+  assert.equal(derivePracticalCompletionGate({entryReady:true,proofs:serviceReadiness,tdDecision:null}).readyForTrial,false);
+  assert.equal(derivePracticalCompletionGate({entryReady:true,proofs:[...serviceReadiness,{...serviceReadiness[0]}],tdDecision:decision}).allApproved,false);
+});
