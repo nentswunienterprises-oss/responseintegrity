@@ -1002,11 +1002,10 @@ async function ensureTrajectory(input: {
       preferredProfiles = eligible.filter(id => counts.get(id) === least);
     }
     const activeSeeds = existingProfileSeeds.rows.map(row => String(row.trajectory_seed));
-    // Route availability is a property of a currently booked learner, not a
-    // historical trajectory elsewhere in the roster. Keep every seed for
-    // uniqueness and profile balancing, but reserve Recovery capacity only
-    // against fast-recovery profiles with a confirmed family-and-Specialist
-    // training booking.
+    // Recovery availability requires an authored challenge on a currently
+    // booked, active-topic trajectory. A historical profile or an unstarted
+    // booking is not usable capacity. Keep every seed for uniqueness and
+    // profile balancing, but reserve Recovery only against an eligible lesson.
     const eligibleRecoverySeeds = existingProfileSeeds.rows.flatMap(row => {
       const tags = jsonStringArray(row.continuity_tags);
       const activeTopicKey = sandboxTopicKey(String(row.active_topic_key || ""));
