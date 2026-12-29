@@ -46,16 +46,19 @@ export function isProofDbAuthMode(
   return !!supabaseRef && PROOF_PROJECT_REFS.has(supabaseRef);
 }
 
-export function isEmergencyDbMode() {
-  // Preview/Proof must never inherit production emergency-mode data behavior.
-  // Proof authentication has its own isolated DB-session path via
-  // isProofDbAuthMode(), while the rest of the product continues to exercise
-  // the normal Proof data path.
-  if (process.env.VERCEL_ENV === "preview") {
-    return false;
+export function isEmergencyDbMode(
+  env: Record<string, string | undefined> = process.env,
+) {
+  const explicitlyEnabled = env.EMERGENCY_DB_MODE === "true";
+
+  // Permit direct-Postgres emergency reads in Preview only when the runtime is
+  // explicitly enabled and its configured database is one of the isolated
+  // Proof projects. Production behavior remains controlled by the same flag.
+  if (env.VERCEL_ENV === "preview") {
+    return explicitlyEnabled && isProofDbAuthMode(env);
   }
 
-  return process.env.EMERGENCY_DB_MODE === "true";
+  return explicitlyEnabled;
 }
 
 export function isTheHubDatabaseRuntime(
