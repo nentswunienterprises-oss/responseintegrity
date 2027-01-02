@@ -43,6 +43,7 @@ export function nativeHandoverRepMatches(sets: unknown, submitted: unknown, repN
 const PREPARATION=[
  "SELECT p.*, tr.bank_version AS trajectory_bank_version, hidden.trajectory_seed,",
  "r.id AS first_rep_id, r.completed_at AS first_rep_completed_at,",
+ "p.recorded_at < r.completed_at AS first_rep_after_preparation,",
  "r.condition_kept AS first_rep_condition_kept,",
  "r.observation_exact AS first_rep_observation_exact,",
  "r.evidence_exact AS first_rep_evidence_exact,",
@@ -80,12 +81,25 @@ const CONTEXT_PREPARATION=[
 // Verify against that canonical run so this evidence remains available even
 // when the optional cross-mode projection has no matching mirror row.
 const CONTEXT_DIAGNOSIS_PROOF=[
- "SELECT p.source_context_id,p.phase,p.preparation_context,p.probe_id,",
+ "SELECT p.id AS receipt_id,p.source_context_id,p.phase,p.preparation_context,p.probe_id,",
  "CASE WHEN native_run.status='completed'",
  " AND native_run.session_context IN ('intro','active_training','sandbox_entry_diagnosis')",
  " AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(native_run.probe_history,'[]'::jsonb)) native_probe",
  "   WHERE native_probe->>'probeId'=p.probe_id)",
- " THEN true ELSE false END AS native_proof_verified",
+ " THEN true ELSE false END AS native_proof_verified,",
+ // A correctly owned but unattempted planned probe is an audit receipt, not
+ // a historical observation. A partially observed native run remains pending.
+ "CASE WHEN native_run.status IN ('in_progress','blocked','superseded')",
+ " AND native_run.session_context IN ('intro','active_training','sandbox_entry_diagnosis')",
+ " AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(native_run.probe_history,'[]'::jsonb)) native_probe",
+ "   WHERE native_probe->>'probeId'=p.probe_id)",
+ " THEN true ELSE false END AS native_preparation_unattempted,",
+ "CASE WHEN native_run.status IN ('in_progress','blocked')",
+ " AND native_run.session_context IN ('intro','active_training','sandbox_entry_diagnosis')",
+ " AND native_run.decision->>'complete'='false'",
+ " AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(native_run.probe_history,'[]'::jsonb)) native_probe",
+ "   WHERE native_probe->>'probeId'=p.probe_id)",
+ " THEN true ELSE false END AS native_preparation_pending",
  "FROM public.specialist_sandbox_context_preparation_events p",
  "JOIN public.response_integrity_diagnosis_runs native_run",
  " ON native_run.id::text=p.source_context_id",
@@ -391,7 +405,8 @@ export async function loadSandboxQualificationEvidence(
      row.first_rep_truth_ref===row.first_rep_outcome_ref &&
      Number(row.trajectory_bank_version)===Number(row.bank_version) &&
      expectedHash===row.condition_contract_sha256 &&
-     Date.parse(String(row.recorded_at))<Date.parse(String(row.first_rep_completed_at));
+     (row.first_rep_after_preparation === true ||
+       (row.first_rep_after_preparation == null && new Date(row.recorded_at).getTime()<new Date(row.first_rep_completed_at).getTime()));
    item.observed=!!row.first_rep_id;
    item.canonicalPresent=!!row.first_rep_truth_id&&!!row.trajectory_seed;
    item.technicallyValid=!!lineageMatches&&item.canonicalPresent &&
@@ -423,27 +438,40 @@ export async function loadSandboxQualificationEvidence(
  const contextDiagnosisProofRows=hasDiagnosisPreparationReceipts
   ? (await sourceDb.query(CONTEXT_DIAGNOSIS_PROOF,params)).rows
   : [];
- const verifiedDiagnosisSources=new Set(contextDiagnosisProofRows
-  .filter((row:any)=>row.native_proof_verified===true)
-  .map((row:any)=>[String(row.source_context_id),String(row.phase),String(row.probe_id)].join(":")));
- const contextPreparations=savedContextPreparations.map(row=>{
+ // Bind the native proof disposition to its exact receipt, not merely a run
+ // and probe that another same-assignment student could reference.
+ const diagnosisReceiptIds=(predicate:(row:any)=>boolean)=>new Set(contextDiagnosisProofRows
+  .filter(row=>predicate(row)&&String(row.receipt_id||"").trim())
+  .map(row=>String(row.receipt_id)));
+ const verifiedDiagnosisSources=diagnosisReceiptIds(row=>row.native_proof_verified===true);
+ const unattemptedDiagnosisSources=diagnosisReceiptIds(row=>row.native_preparation_unattempted===true);
+ const pendingDiagnosisSources=diagnosisReceiptIds(row=>row.native_preparation_pending===true);
+ const contextPreparations=savedContextPreparations.flatMap(row=>{
+   const isDiagnosis=String(row.preparation_context||"").startsWith("diagnosis:");
+   const key=String(row.id||"");
+   // Keep the persisted receipt as audit history; it has no observed probe and
+   // cannot either earn coverage or permanently poison valid later evidence.
+   // Unmatched ownership, missing native lineage and inconsistent completed
+   // sources are still fail-closed below.
+   if(isDiagnosis&&unattemptedDiagnosisSources.has(key))return [];
    const item=base({...row,completed_at:row.recorded_at},"preparation","opportunity");
    item.observed=true;
-   const diagnosisSourceValid=!String(row.preparation_context||"").startsWith("diagnosis:")||
-    verifiedDiagnosisSources.has([String(row.source_context_id),String(row.phase),String(row.probe_id)].join(":"));
+   const diagnosisSourceValid=!isDiagnosis||verifiedDiagnosisSources.has(key);
+   const pending=isDiagnosis&&!diagnosisSourceValid&&pendingDiagnosisSources.has(key);
    item.canonicalPresent=true;
-   item.technicallyValid=diagnosisSourceValid;
+   item.technicallyValid=diagnosisSourceValid||pending;
    item.conditionKept=true;
    item.observationExact=true;
    item.evidenceExact=true;
    item.authorityAligned=true;
    item.stateAligned=true;
-   item.complete=true;
+   item.complete=!pending;
+   item.placementPending=pending;
    item.materialError=false;
    item.preparationContext=row.preparation_context;
    item.opportunityKey=["context-prepared",row.preparation_context,row.source_context_id,row.sequence_number].join(":");
    item.situationTags=["prepared_conditions",row.preparation_context];
-   return item;
+   return [item];
  });
  const completedTrainingSessionPreparations:Event[]=[];
  const receiptSessionKeys=new Set(savedPreparations
@@ -532,9 +560,9 @@ export async function loadSandboxQualificationEvidence(
   const sameTopic=String(previous?.topic_key||"")===String(raw.topic_key||"") &&
     !!String(raw.topic_key||"").trim();
   const chronological=previous &&
-    Number.isFinite(Date.parse(String(previous.completed_at))) &&
-    Number.isFinite(Date.parse(String(raw.completed_at))) &&
-    Date.parse(String(previous.completed_at))<Date.parse(String(raw.completed_at));
+    Number.isFinite(new Date(previous.completed_at).getTime()) &&
+    Number.isFinite(new Date(raw.completed_at).getTime()) &&
+    new Date(previous.completed_at).getTime()<new Date(raw.completed_at).getTime();
   if(priorAligned && nextAligned && sameTopic && chronological && session.complete){
    continuity.push({...session,id:"continuity:"+session.id,kind:"opportunity",mode:"continuity",
       opportunityKey:"continuity:"+session.id,sourceType:"session_transition",observed:true,

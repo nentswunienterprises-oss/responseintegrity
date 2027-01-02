@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, shouldMigrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, shouldMigrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxCompactRosterAllocationPreference, sandboxProfileDifficultyPhase, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
 import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
@@ -74,6 +74,8 @@ import {
 } from "@shared/sandboxTopicAuthority";
 import { buildResponseSnapshotV1, type ResponseSnapshotV1 } from "@shared/responseSnapshot";
 import { loadLatestTpsTimerContract } from "./tpsTimingAuthority";
+import { recommendStartingPhaseFromSymptoms } from "@shared/responseSymptomMapping";
+import { recommendSandboxNextAction, type SandboxNextActionCandidate, type SandboxNextAction } from "@shared/sandboxNextAction";
 
 export const DEFAULT_SANDBOX_ENVIRONMENT_BANK_KEY = "sandbox_stateful_environment";
 
@@ -1016,10 +1018,19 @@ async function ensureTrajectory(input: {
         seed: String(row.trajectory_seed), completedLessons, recoveryCoverageUnmet: true,
       }) ? [String(row.trajectory_seed)] : [];
     });
+    // An owned, already-authored plan reserves roster breadth even before its
+    // first training booking. Availability still requires a confirmed lesson.
+    // Otherwise sequential intro diagnosis before any training booking would
+    // allocate every learner the same fast-recovery profile.
+    const reservedRecoverySeeds = existingProfileSeeds.rows.flatMap(row => {
+      const tags = jsonStringArray(row.continuity_tags);
+      return Number(row.behavior_model_version) === 2 && hasSandboxDevelopmentPlan(tags) &&
+        hasSandboxRecoveryContinuation(tags) ? [String(row.trajectory_seed)] : [];
+    });
     const trajectorySeed = selectSandboxBehaviorProfileSeed({
       baseSeed: baseTrajectorySeed,
       preferredProfiles: developmentPlan
-        ? sandboxPrerequisiteAllocationPreference({ activeSeeds: eligibleRecoverySeeds, otherwisePreferred: preferredProfiles })
+        ? sandboxCompactRosterAllocationPreference({ existingSeeds: reservedRecoverySeeds, otherwisePreferred: sandboxPrerequisiteAllocationPreference({ activeSeeds: eligibleRecoverySeeds, reservedSeeds: reservedRecoverySeeds, otherwisePreferred: preferredProfiles }) })
         : preferredProfiles,
       existingSeeds: activeSeeds,
     });
@@ -1706,6 +1717,96 @@ export async function getSandboxPrerequisiteRosterCapacity(input: {
   });
 }
 
+/** A read-only recommendation from the same owned roster/topic lanes as the
+ * runner. It cannot launch work, reserve a response, alter placement or
+ * disclose private outcomes. The native runner remains launch authority. */
+async function loadSandboxNextActionCandidates(input: {
+ tutorAssignmentId:string; tutorId:string; bank:SandboxEnvironmentBank;
+}):Promise<SandboxNextActionCandidate[]> {
+ const result=await pool.query(
+  `SELECT s.id AS student_id,s.name AS student_name,s.concept_mastery,
+      pe.topic_response_symptoms,pe.topic_recommended_starting_phases,
+      t.id AS trajectory_id,t.specialist_phase,t.specialist_stability,t.specialist_route,
+      t.specialist_progression_authority,t.specialist_targeted_rediagnosis_phase,
+      t.active_topic_key,t.specialist_topic_states,t.divergence_active,
+      truth.trajectory_seed,truth.behavior_model_version,truth.continuity_tags,
+      EXISTS(SELECT 1 FROM public.scheduled_sessions b WHERE b.student_id::text=s.id::text AND b.tutor_id::text=s.tutor_id::text
+        AND b.type='intro' AND b.status IN ('confirmed','ready','live')) AS intro_booked,
+      EXISTS(SELECT 1 FROM public.scheduled_sessions b WHERE b.student_id::text=s.id::text AND b.tutor_id::text=s.tutor_id::text
+        AND b.type='training' AND b.status IN ('confirmed','ready','live')) AS training_booked,
+      EXISTS(SELECT 1 FROM public.specialist_sandbox_rep_events r WHERE r.trajectory_id=t.id AND r.session_number=t.session_number)
+        AS training_in_progress,
+      COALESCE((SELECT jsonb_object_agg(l.topic_key,l.n) FROM
+        (SELECT e.topic_key,count(*) AS n FROM public.specialist_sandbox_session_evaluations e
+         WHERE e.trajectory_id=t.id AND e.completed_at IS NOT NULL AND e.topic_key IS NOT NULL
+         GROUP BY e.topic_key) l),'{}'::jsonb) AS completed_topics
+    FROM public.students s JOIN public.parent_enrollments pe ON pe.id=s.parent_enrollment_id
+    LEFT JOIN public.specialist_sandbox_trajectories t ON t.student_id=s.id AND t.tutor_id=s.tutor_id
+      AND t.tutor_assignment_id=$1 AND t.bank_key=$3 AND t.bank_version=$4 AND t.status='active'
+    LEFT JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id=t.id
+    WHERE s.tutor_id=$2 AND pe.assigned_tutor_id::text=$2::text AND pe.is_sandbox_account=true
+      AND pe.status::text IN ('awaiting_tutor_acceptance','assigned','proposal_sent','session_booked','report_received','confirmed')`,
+   [input.tutorAssignmentId,input.tutorId,input.bank.bankKey,input.bank.bankVersion],
+ );
+ const candidates:SandboxNextActionCandidate[]=[];
+ for(const row of result.rows){
+   const symptomMap=row.topic_response_symptoms && typeof row.topic_response_symptoms==="object"?row.topic_response_symptoms:{};
+   const phaseMap=row.topic_recommended_starting_phases && typeof row.topic_recommended_starting_phases==="object"?row.topic_recommended_starting_phases:{};
+   const observed=row.concept_mastery?.topicConditioning?.topics||{};
+   const topics=new Map<string,string>();
+   for(const topic of [...Object.keys(symptomMap),...Object.keys(phaseMap),...Object.keys(observed),String(row.active_topic_key||"")]){
+     const key=sandboxTopicKey(topic);if(key&&!topics.has(key))topics.set(key,topic);
+   }
+   const activeKey=sandboxTopicKey(row.active_topic_key);
+   const hasDiagnosis=Object.keys(observed).some(topic=>!!resolveSandboxTopicSeed(row.concept_mastery,topic));
+   for(const [topicKey,topic] of topics){
+     if(row.training_in_progress&&activeKey!==topicKey)continue;
+     const active=activeKey===topicKey;
+     const lane=active?normalizeSandboxTopicLane({phase:row.specialist_phase,stability:row.specialist_stability,
+      progressionAuthority:row.specialist_progression_authority,route:row.specialist_route,
+      targetedRediagnosisPhase:row.specialist_targeted_rediagnosis_phase})
+      :persistedTopicLane(row.specialist_topic_states,topicKey,false)||resolveSandboxTopicSeed(row.concept_mastery,topic)?.state;
+     const seed=String(row.trajectory_seed||"");
+     const plan=seed&&Number(row.behavior_model_version)===2&&hasSandboxDevelopmentPlan(jsonStringArray(row.continuity_tags));
+     const profile=plan?resolveSandboxBehaviorProfile(seed):null;
+     const completedLessons=Number(row.completed_topics?.[topicKey]||0);
+     const base={studentId:String(row.student_id),studentName:String(row.student_name||"Sandbox student"),topic,completedLessons};
+     if(!lane){
+       const symptoms=Array.isArray(symptomMap[topic])?symptomMap[topic].map(String):[];
+       const explicit=phaseMap[topic]?.phase||phaseMap[topic];
+       const phase=(["Clarity","Structured Execution","Controlled Discomfort","Time Pressure Stability"].includes(explicit)?explicit:recommendStartingPhaseFromSymptoms(symptoms).phase) as TopicPhase;
+       // Parent-reported assigned topics are valid introductory Diagnosis routes.
+       // Never propose inventing a topic or a phase merely to complete coverage.
+       if(!Object.prototype.hasOwnProperty.call(symptomMap,topic)&&!Object.prototype.hasOwnProperty.call(phaseMap,topic))continue;
+       const kind=hasDiagnosis&&!row.intro_booked?"topic_diagnosis":"intro_diagnosis";
+       candidates.push({...base,phase,kind,booked:Boolean(kind==="intro_diagnosis"?row.intro_booked:row.training_booked),
+         inProgress:false,coverageKeys:["mode:preparation","preparation:diagnosis:"+phase]});
+       continue;
+     }
+     if(lane.route==="targeted_rediagnosis"){
+       candidates.push({...base,phase:lane.targetedRediagnosisPhase||lane.phase,kind:"targeted_rediagnosis",booked:Boolean(row.training_booked),
+          inProgress:Boolean(row.training_in_progress&&active),coverageKeys:["mode:targeted_rediagnosis","preparation:targeted_rediagnosis","situation:routing"]});
+       continue;
+     }
+     const phase=lane.phase;
+     const pressure=phase==="Controlled Discomfort"||phase==="Time Pressure Stability";
+     if(pressure&&!await loadLatestTpsTimerContract({studentId:base.studentId,topic,queryClient:pool}))continue;
+     const keys=["mode:preparation","mode:training","preparation:training","mode:session_closure","situation:state_change"];
+     if(completedLessons>0)keys.push("mode:continuity");
+     if(phase==="Structured Execution")keys.push("situation:independent_execution");
+     if(phase==="Time Pressure Stability")keys.push("situation:timed_pressure");
+     if(profile&&(profile==="uneven_performer"||sandboxProfileDifficultyPhase(profile)===phase))keys.push("situation:conditional");
+     if(profile==="fast_recovery"&&hasSandboxRecoveryContinuation(jsonStringArray(row.continuity_tags))){
+       keys.push("situation:recovery","situation:breakdown");
+       if(getTrainingPrerequisiteSentinelDefinition(phase))keys.push("situation:prerequisite");
+     }
+     candidates.push({...base,phase,kind:"training",booked:Boolean(row.training_booked),
+       inProgress:Boolean(row.training_in_progress&&active),coverageKeys:keys});
+   }
+ }
+ return candidates;
+}
+
 export async function getSandboxCapabilityReadiness(input: {
   tutorAssignmentId: string;
   tutorId: string;
@@ -1768,19 +1869,23 @@ export async function getSandboxCapabilityReadiness(input: {
       const recoveryDistances: number[] = [];
       for (const row of result.rows) {
         if (row.specialist_route !== "normal_training" || !row.active_topic_key) continue;
-        if (row.specialist_phase === "Structured Execution") {
-          eligiblePhaseStudents++;
-        } else if (row.specialist_phase === "Controlled Discomfort" || row.specialist_phase === "Time Pressure Stability") {
-          const timer = await loadLatestTpsTimerContract({
+        const phase = String(row.specialist_phase) as TopicPhase;
+        let timerReady = true;
+        if (phase === "Controlled Discomfort" || phase === "Time Pressure Stability") {
+          timerReady = Boolean(await loadLatestTpsTimerContract({
             studentId: String(row.student_id), topic: String(row.active_topic_key), queryClient: pool,
-          });
-          if (timer) eligiblePhaseStudents++;
+          }));
+        }
+        if (getTrainingPrerequisiteSentinelDefinition(phase)) {
+          if (timerReady) eligiblePhaseStudents++;
           else missingTimerStudents++;
         }
+        // The runner holds pressure-phase training without its timer contract.
+        // Do not advertise an authored Recovery route that cannot be opened.
+        if (!timerReady) continue;
         const tags = Array.isArray(row.continuity_tags) ? row.continuity_tags.map(String) : [];
         if (Number(row.behavior_model_version) !== 2 || !hasSandboxDevelopmentPlan(tags) ||
             !hasSandboxRecoveryContinuation(tags) || !row.trajectory_seed) continue;
-        const phase = String(row.specialist_phase) as TopicPhase;
         const completedLessons = sandboxDevelopmentLessons(tags, sandboxTopicKey(String(row.active_topic_key)), phase);
         if (sandboxDevelopmentRecoveryLesson({
           seed: String(row.trajectory_seed), completedLessons,
@@ -1807,7 +1912,17 @@ export async function getSandboxCapabilityReadiness(input: {
       console.warn("Sandbox prerequisite route availability could not be read", error);
     }
   }
-  return { ...readiness, qualification: { ...readiness.qualification, prerequisiteRouteAvailability, recoveryRouteAvailability } };
+  let nextAction: SandboxNextAction;
+  try {
+    const sourceAvailable=readiness.qualification.sourceStatus==="available";
+    const missingKeys=(readiness.qualification.coverageRequirements||[]).filter((r:{met:boolean})=>!r.met).map((r:{key:string})=>r.key);
+    const candidates=sourceAvailable&&missingKeys.length?await loadSandboxNextActionCandidates({...input,bank}):[];
+    nextAction=recommendSandboxNextAction({sourceAvailable,missingKeys,candidates});
+  } catch(error) {
+    console.warn("Sandbox next action could not be verified",error);
+    nextAction=recommendSandboxNextAction({sourceAvailable:false,missingKeys:[],candidates:[]});
+  }
+  return { ...readiness, qualification: { ...readiness.qualification, prerequisiteRouteAvailability, recoveryRouteAvailability, nextAction } };
 }
 
 async function loadRepOutcomes(input: {
@@ -2052,7 +2167,6 @@ async function planNextRep(input: {
     // rules; this never writes credit or changes another profile's conduct.
     const targetRecoveryOpportunity = developmentPlanEligible &&
       hasSandboxRecoveryContinuation(input.bundle.truth.continuity_tags) &&
-      !targetPrerequisiteOpportunity &&
       qualification?.sourceStatus === "available" &&
       recoveryRequirement != null && !recoveryRequirement.met &&
       sandboxDevelopmentRecoveryLesson({
@@ -2091,9 +2205,10 @@ async function planNextRep(input: {
         previousTrajectoryClass: input.bundle.truth.previous_trajectory_class,
         behaviorModelVersion: input.bundle.truth.behavior_model_version,
         continuityTags: input.bundle.truth.continuity_tags,
-        developmentCoverageTarget: targetPrerequisiteOpportunity
-          ? "prerequisite"
-          : targetRecoveryOpportunity ? "recovery" : undefined,
+        developmentCoverageTarget: targetPrerequisiteOpportunity && targetRecoveryOpportunity
+          ? "prerequisite_and_recovery"
+          : targetPrerequisiteOpportunity ? "prerequisite"
+            : targetRecoveryOpportunity ? "recovery" : undefined,
         developmentBankKey: input.bank.bankKey,
         developmentBankVersion: input.bank.bankVersion,
         seenPrerequisiteOpportunityKeys,

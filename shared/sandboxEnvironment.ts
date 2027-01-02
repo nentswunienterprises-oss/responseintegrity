@@ -121,7 +121,7 @@ export type SandboxOutcomeSelectionContext = {
   developmentRepIndex?: number;
   /** Server-owned targets expose authored evidence opportunities; they never
    * change observation grading or progression authority. */
-  developmentCoverageTarget?: "prerequisite" | "recovery";
+  developmentCoverageTarget?: "prerequisite" | "recovery" | "prerequisite_and_recovery";
   developmentBankKey?: string;
   developmentBankVersion?: number;
   seenPrerequisiteOpportunityKeys?: string[];
@@ -752,7 +752,8 @@ export function selectSandboxOutcome(input: {
       throw new Error("Sandbox development plan requires versioned, owned lesson context.");
     }
     const completedLessons = sandboxDevelopmentLessons(input.context.continuityTags!, input.context.developmentTopicKey, input.context.prescribedPhase);
-    const targetsRecovery = input.context.developmentCoverageTarget === "recovery" &&
+    const targetsRecovery = (input.context.developmentCoverageTarget === "recovery" ||
+      input.context.developmentCoverageTarget === "prerequisite_and_recovery") &&
       input.context.behaviorModelVersion === 2 &&
       hasSandboxRecoveryContinuation(input.context.continuityTags) &&
       input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
@@ -764,7 +765,8 @@ export function selectSandboxOutcome(input: {
       repIndex: input.context.developmentRepIndex!, previous: input.context.previousTrajectoryClass,
     });
     // Coverage may rank equivalent developmental scenes, never change the response class.
-    const targetsPrerequisite = input.context.developmentCoverageTarget === "prerequisite" &&
+    const targetsPrerequisite = (input.context.developmentCoverageTarget === "prerequisite" ||
+      input.context.developmentCoverageTarget === "prerequisite_and_recovery") &&
       input.context.behaviorModelVersion === 2 &&
       input.context.developmentBankKey === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankKey &&
       input.context.developmentBankVersion === SANDBOX_DEVELOPMENT_PLAN_V1_BANK.bankVersion &&

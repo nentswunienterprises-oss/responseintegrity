@@ -180,7 +180,7 @@ This must not be implemented as ad-hoc session capacity or loose credits.
 
 ## Sandbox Readiness Framework
 
-Six Sandbox accounts remain part of the available controlled practice environment, but account counts or scenario totals do not authorize graduation.
+Three automatically provisioned Sandbox accounts form the controlled practice environment; existing additional assignments are retained, but account counts or scenario totals do not authorize graduation.
 
 The authoritative Sandbox readiness model is evidence-native:
 

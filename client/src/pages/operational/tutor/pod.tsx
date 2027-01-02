@@ -1,3 +1,5 @@
+import { SandboxNextActionCard } from "@/components/sandbox/SandboxNextActionCard";
+import type { SandboxNextAction } from "@shared/sandboxNextAction";
 import { useEffect, useMemo, useState } from "react";
 import "./pod.mobile.css";
 import { useIntroSessionStatus } from "@/hooks/useIntroSessionStatus";
@@ -101,7 +103,7 @@ interface TutorAlignmentSummaryData {
     currentStage: string;
     pathway: { status: string; timeline?: { label?: string; daysRemaining?: number | null } | null } | null;
     training?: { sandboxReady: boolean; summary?: Record<string, { complete: number; total: number }> };
-      sandbox?: { readiness?: { practicalsReady?: boolean; qualification?: { developmentCoverageReady?: boolean; developmentCoverageCompletedSessions?: number; developmentCoverageTargetSessions?: number; developmentCoverageContinuationCheckpointSessions?: number; qualificationReady?: boolean; qualifyingSessions?: number; requiredSessions?: number; phaseCounts?: Record<string, number>; phaseMinimums?: Record<string, number>; reason?: string; sourceStatus?: "available" | "unavailable" } }; latestAssessment?: { decision?: string } | null };
+      sandbox?: { readiness?: { practicalsReady?: boolean; qualification?: { nextAction?: SandboxNextAction; developmentCoverageReady?: boolean; developmentCoverageCompletedSessions?: number; developmentCoverageTargetSessions?: number; developmentCoverageContinuationCheckpointSessions?: number; qualificationReady?: boolean; qualifyingSessions?: number; requiredSessions?: number; phaseCounts?: Record<string, number>; phaseMinimums?: Record<string, number>; reason?: string; sourceStatus?: "available" | "unavailable" } }; latestAssessment?: { decision?: string } | null };
     trial?: { status?: string; gate?: { reviewable?: boolean } } | null;
   } | null;
 }
@@ -288,6 +290,7 @@ export default function TutorPod() {
   const { data: developmentPathway } = useQuery<TutorAlignmentSummaryData["developmentPathway"]>({
     queryKey: ["/api/tutor/development-pathway"],
     queryFn: async () => authorizedGetJson("/api/tutor/development-pathway"),
+    refetchOnMount: "always",
     enabled: isAuthenticated && !authLoading,
     refetchOnWindowFocus: !emergencyDbMode,
     refetchOnReconnect: !emergencyDbMode,
@@ -729,6 +732,8 @@ export default function TutorPod() {
                 {formatDevelopmentNextAction(standingSummary?.developmentPathway?.currentStage, standingSummary?.developmentPathway)}
               </p>
             </div>
+
+            {sandboxTrainingActive ? <SandboxNextActionCard action={developmentPathway?.sandbox?.readiness?.qualification?.nextAction} /> : null}
 
             {sandboxTrainingActive && sandboxQualification?.sourceStatus === "available" && coverageRequirements.length ? (
               <div className="rounded-xl border border-primary/20 bg-background p-4 sm:p-5" role="status" data-testid="sandbox-coverage-progress">

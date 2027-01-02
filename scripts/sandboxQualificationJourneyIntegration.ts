@@ -274,6 +274,39 @@ try{
  } finally { await db.query("ROLLBACK"); }
  assert.equal((await project()).status.qualificationReady,true);
  console.log("JOURNEY_PENDING_PLACEMENT_SEPARATE_FROM_INVALID_EVIDENCE=PASS");
+ // A context receipt issued before an intro probe is attempted must be audit
+ // history only. Match the real historical source join and preserve the row.
+ await db.query("BEGIN");
+ try {
+  const tr=trajectories[0];
+  const probeId="stack.normal_independent";
+  const sourceId="ci-unattempted-native-diagnosis";
+  await put("public.response_integrity_diagnosis_runs",{
+   id:sourceId,tutor_id:tutor,student_id:tr.student,status:"in_progress",session_context:"intro",
+   probe_history:[],decision:{complete:false},
+  });
+  await put("public.specialist_sandbox_context_preparation_events",{
+   id:"ci-unattempted-context-receipt",tutor_assignment_id:assignment,tutor_id:tutor,
+   trajectory_id:tr.id,student_id:tr.student,preparation_context:"diagnosis:Structured Execution",
+   source_context_id:sourceId,phase:"Structured Execution",topic_key:"fractions",sequence_number:1,
+   probe_id:probeId,plan_fingerprint:"ci-synthetic-unattempted",recorded_at:stamp(),
+  });
+  const unattempted=await project();
+  assert.equal(unattempted.status.qualificationReady,true);
+  assert.equal(unattempted.loaded.events.some(e=>e.id==="ci-unattempted-context-receipt"),false);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.specialist_sandbox_context_preparation_events WHERE id='ci-unattempted-context-receipt'")).rows[0].n,1);
+  await db.query("UPDATE public.response_integrity_diagnosis_runs SET probe_history=$2::jsonb WHERE id=$1",[sourceId,JSON.stringify([{probeId}])]);
+  const pending=await project();
+  assert.equal(pending.status.qualificationReady,false);
+  assert.equal(pending.status.pendingPlacements,1);
+  assert.deepEqual(pending.status.technicalBlockers,[]);
+  await db.query("UPDATE public.response_integrity_diagnosis_runs SET tutor_id='foreign-owner' WHERE id=$1",[sourceId]);
+  const unowned=await project();
+  assert.equal(unowned.status.qualificationReady,false);
+  assert.ok(unowned.status.technicalBlockers.length);
+ } finally { await db.query("ROLLBACK"); }
+ console.log("JOURNEY_NATIVE_CONTEXT_PREPARATION_AUDIT_PENDING_AND_UNOWNED=PASS");
+
 
  // Live native storage also JSON-encodes the drill inside its JSONB column.
  // The completed source join must accept it without changing stored history.

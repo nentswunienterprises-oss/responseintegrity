@@ -1502,3 +1502,34 @@ test("Recovery coverage target continues the authored fast-recovery sequence on 
   });
   assert.equal(continuation.trajectoryClass, "breakdown");
 });
+
+test("simultaneously unmet prerequisite and recovery keep the next authored recovery lesson reachable", () => {
+  const seed = selectSandboxBehaviorProfileSeed({
+    baseSeed: "joint-target-off-schedule", existingSeeds: [], preferredProfiles: ["fast_recovery"],
+  });
+  const classes: SandboxOutcomeDefinition["trajectoryClass"][] = ["breakdown", "conditional", "near_stable", "supported"];
+  let previous: SandboxOutcomeDefinition["trajectoryClass"] | undefined;
+  const tpsSet = getDrillSchemaDefinition("training", "Time Pressure Stability").sets.find(set => !set.modelingOnly)!;
+  const selected = [0, 1, 2].map(developmentRepIndex => {
+    // This selection-only fixture models a phase/position with no authored
+    // prerequisite sentinel; we are testing the recovery class, not scoring.
+    const outcomes = classes.map(trajectoryClass => ({ ...outcomeFor({
+      setId: "clarity.identification", repNumber: 1,
+      key: `joint-target-${developmentRepIndex}-${trajectoryClass}`, trajectoryClass,
+    }), phase: "Time Pressure Stability" as const, setId: tpsSet.setId }));
+    const result = selectSandboxOutcome({ seed, outcomes, context: {
+      canonicalPhase: "Time Pressure Stability", canonicalStability: "Low",
+      prescribedPhase: "Time Pressure Stability", setId: tpsSet.setId, repNumber: 1,
+      sequenceNumber: developmentRepIndex + 1, previousTrajectoryClass: previous,
+      behaviorModelVersion: 2,
+      continuityTags: ["sandbox-development-plan:v1", "sandbox-recovery-continuation:v1",
+        "sandbox-development-lessons:fractions:Time Pressure Stability:1"],
+      developmentTopicKey: "fractions", developmentRepIndex,
+      developmentCoverageTarget: "prerequisite_and_recovery",
+      developmentBankKey: "sandbox_stateful_environment", developmentBankVersion: 4,
+    }});
+    previous = result.trajectoryClass;
+    return result.trajectoryClass;
+  });
+  assert.deepEqual(selected, ["breakdown", "near_stable", "supported"]);
+});

@@ -328,3 +328,36 @@ test('every new roster establishes challenge capacity on its first allocation an
   assert.equal(new Set(seeds.map(resolveSandboxBehaviorProfile)).size,6);
  }
 });
+
+test('six unbooked native entry allocations reserve one authored recovery profile without advertising a live route',()=>{
+ for(let account=0;account<32;account++){
+  const reserved:string[]=[];
+  for(let student=0;student<6;student++){
+   const chosen=selectSandboxBehaviorProfileSeed({
+     baseSeed:`unbooked-entry-${account}-${student}`,
+     existingSeeds:reserved,
+     // Native intro entry can run for every student before any training is booked.
+     preferredProfiles:sandboxPrerequisiteAllocationPreference({activeSeeds:[],reservedSeeds:reserved}),
+   });
+   reserved.push(chosen);
+  }
+  assert.equal(reserved.map(resolveSandboxBehaviorProfile).filter(x=>x==='fast_recovery').length,1);
+  assert.equal(new Set(reserved.map(resolveSandboxBehaviorProfile)).size,6);
+  // Reserved profile does not change current booked-route availability.
+  assert.equal(sandboxPrerequisiteRosterCapacity({activeSeeds:[],uninitializedStudents:0}),'additional_student_required');
+ }
+});
+
+test("new compact three-student rosters reserve complementary authored profiles without reseeding", async () => {
+ const { sandboxCompactRosterAllocationPreference } = await import('./sandboxDevelopmentPlan');
+ for(let trial=0;trial<24;trial++){
+  const seeds:string[]=[];
+  for(let i=0;i<3;i++) {
+   const seed=selectSandboxBehaviorProfileSeed({baseSeed:`compact-${trial}-${i}`,existingSeeds:seeds,
+    preferredProfiles:sandboxCompactRosterAllocationPreference({existingSeeds:seeds})});
+   seeds.push(seed);
+  }
+  assert.deepEqual(seeds.map(resolveSandboxBehaviorProfile),["fast_recovery","reassurance_seeker","uneven_performer"]);
+  assert.deepEqual(sandboxCompactRosterAllocationPreference({existingSeeds:seeds,otherwisePreferred:["pressure_fragile"]}),["pressure_fragile"]);
+ }
+});

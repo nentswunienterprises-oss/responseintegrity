@@ -1,3 +1,5 @@
+import { SandboxNextActionCard } from "@/components/sandbox/SandboxNextActionCard";
+import type { SandboxNextAction } from "@shared/sandboxNextAction";
 import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -188,6 +190,7 @@ type SpecialistDevelopmentPathway = {
       qualification?: {
         activated?: boolean;
         developmentCoverageReady?: boolean;
+        nextAction?: SandboxNextAction;
         qualificationReady?: boolean;
         sourceStatus?: "available" | "unavailable";
         sourceGaps?: string[];
@@ -241,6 +244,7 @@ export default function ResponseConditioningSystem() {
 
   const developmentPathwayQuery = useQuery<SpecialistDevelopmentPathway>({
     queryKey: ["/api/tutor/development-pathway"],
+    refetchOnMount: "always",
     enabled: Boolean(podQuery.data?.assignment),
     retry: false,
   });
@@ -609,6 +613,8 @@ export default function ResponseConditioningSystem() {
                   The Specialist development evidence could not be loaded. This is an access or source issue, not evidence of failed coverage.
                 </div>
               ) : null}
+
+              <SandboxNextActionCard action={sandboxQualification?.nextAction} />
 
               {coverageGroups.map((group) => {
                 const requirements = (sandboxQualification?.coverageRequirements || [])

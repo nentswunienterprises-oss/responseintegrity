@@ -31,7 +31,7 @@ process.env.RI_SANDBOX_PREPARATION_CAPTURE_V1 = "true";
 const { pool, sessionPool } = await import("../server/db");
 const {
   prepareSandboxEnvironment, recordSandboxPreparation, getSandboxSessionPreparationPreview,
-  submitSandboxEnvironmentRep, getSandboxCapabilityReadiness,
+  submitSandboxEnvironmentRep, getSandboxCapabilityReadiness, initializeSandboxNativeEvidenceTrajectory,
 } = await import("../server/sandboxEnvironment");
 
 const fixtures = {
@@ -371,6 +371,35 @@ try {
   assert.ok("prerequisiteRouteAvailability" in recoveredCapacity.qualification);
   assert.equal(recoveredCapacity.qualification.prerequisiteRouteAvailability.rosterCapacity, "established");
   assert.equal(recoveredCapacity.qualification.coverageRequirements.find(item => item.key === "situation:prerequisite")?.distinctCorrect, 1);
+  // Reproduce sequential native entry setup before any training bookings.
+  // This uses six independent synthetic assignments and does not seed any
+  // scored evidence, profile seeds, preparation or qualification state.
+  for (let account = 0; account < 6; account++) {
+    const tutorId = `allocation-specialist-${account}`;
+    const tutorAssignmentId = `allocation-assignment-${account}`;
+    await fixture.query("INSERT INTO users VALUES ($1)", [tutorId]);
+    await fixture.query("INSERT INTO tutor_assignments VALUES ($1,$2,'sandbox')", [tutorAssignmentId,tutorId]);
+    await fixture.query("INSERT INTO tutor_battle_test_statuses VALUES ($1,'sandbox')", [tutorAssignmentId]);
+    const studentIds: string[] = [];
+    for (let student = 0; student < 6; student++) {
+      const studentId = `allocation-student-${account}-${student}`;
+      const enrollment = `allocation-enrollment-${account}-${student}`;
+      await fixture.query("INSERT INTO parent_enrollments VALUES ($1,true,$2,'assigned')", [enrollment,tutorId]);
+      await fixture.query("INSERT INTO students VALUES ($1,$2,$1,'8',$3,'{}',now())", [studentId,tutorId,enrollment]);
+      studentIds.push(studentId);
+      await initializeSandboxNativeEvidenceTrajectory({ tutorId, tutorAssignmentId, studentId });
+    }
+    const readback = await fixture.query(`SELECT t.student_id, truth.trajectory_seed
+      FROM public.specialist_sandbox_trajectories t JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id=t.id
+      WHERE t.tutor_assignment_id=$1 AND t.tutor_id=$2 ORDER BY t.student_id`, [tutorAssignmentId,tutorId]);
+    assert.deepEqual(readback.rows.map(row=>row.student_id),studentIds);
+    assert.equal(new Set(readback.rows.map(row=>resolveSandboxBehaviorProfile(row.trajectory_seed))).size,6);
+    assert.equal(readback.rows.map(row=>resolveSandboxBehaviorProfile(row.trajectory_seed)).filter(profile=>profile==='fast_recovery').length,1);
+    const evidence = await fixture.query(`SELECT (SELECT count(*) FROM public.specialist_sandbox_rep_events WHERE tutor_assignment_id=$1)::int AS reps,
+      (SELECT count(*) FROM public.specialist_sandbox_session_evaluations WHERE tutor_assignment_id=$1)::int AS sessions`,[tutorAssignmentId]);
+    assert.deepEqual(evidence.rows[0],{reps:0,sessions:0});
+  }
+  console.log("Six isolated native entry allocations preserve six-profile breadth without booked lessons or scored evidence.");
   console.log("Sandbox rep recovery, route availability and native first-allocation roster capacity verified against isolated PostgreSQL.");
 } finally {
   await Promise.all([fixture.end(), pool.end(), sessionPool.end()]);

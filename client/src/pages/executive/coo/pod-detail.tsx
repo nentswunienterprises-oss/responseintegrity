@@ -2096,7 +2096,7 @@ function TutorStudentsSection({
               disabled={provisionFreshSandboxAccountMutation.isPending || isLoading}
               onClick={() => {
                 const confirmed = window.confirm(
-                  `Create one genuinely new Sandbox student for ${tutorName}?\n\nThe existing six assignments will remain unchanged. The new assignment will require Specialist acceptance.`
+                  `Create one genuinely new Sandbox student for ${tutorName}?\n\nThe existing assignments will remain unchanged. The new assignment will require Specialist acceptance.`
                 );
                 if (confirmed) provisionFreshSandboxAccountMutation.mutate();
               }}

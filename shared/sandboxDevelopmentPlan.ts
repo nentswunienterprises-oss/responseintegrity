@@ -224,13 +224,35 @@ export function sandboxPrerequisiteRosterCapacity(input: {
   return input.uninitializedStudents > 0 ? "uninitialized_student" : "additional_student_required";
 }
 
+/** The three-student development roster reserves complementary, already
+ * authored behaviour profiles before any generic diversity allocation. The
+ * fast-recovery learner offers natural breakdown/recovery, the reassurance
+ * learner has an independent-execution development route, and the uneven
+ * performer has conditional responses. This only influences new identities;
+ * existing trajectories, topics, observed responses and evidence never change.
+ * Additional students, if explicitly provisioned, retain normal diversity. */
+export function sandboxCompactRosterAllocationPreference(input: {
+  existingSeeds: readonly string[];
+  otherwisePreferred?: readonly SandboxBehaviorProfileId[];
+}): readonly SandboxBehaviorProfileId[] | undefined {
+  const occupied = new Set(input.existingSeeds.map(resolveSandboxBehaviorProfile));
+  const missing = (["fast_recovery", "reassurance_seeker", "uneven_performer"] as const)
+    .find(profile => !occupied.has(profile));
+  return missing ? [missing] : input.otherwisePreferred;
+}
+
 /** First allocation reserves the missing authentic challenge profile. This is
  * independent of Specialist scoring and only applies before a seed is issued. */
 export function sandboxPrerequisiteAllocationPreference(input: {
   activeSeeds: readonly string[];
+  /** Already allocated, eligible development plans can be reserved before a booking.
+   * This is not a claim that their next lesson is currently available. */
+  reservedSeeds?: readonly string[];
   otherwisePreferred?: readonly SandboxBehaviorProfileId[];
 }): readonly SandboxBehaviorProfileId[] | undefined {
-  return sandboxPrerequisiteRosterCapacity({ activeSeeds: input.activeSeeds, uninitializedStudents: 0 }) === "established"
+  return sandboxPrerequisiteRosterCapacity({
+    activeSeeds: [...input.activeSeeds, ...(input.reservedSeeds || [])], uninitializedStudents: 0,
+  }) === "established"
     ? input.otherwisePreferred
     : ["fast_recovery"];
 }
