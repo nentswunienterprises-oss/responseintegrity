@@ -8,6 +8,7 @@ export const SANDBOX_DEVELOPMENT_PLAN_V1 = "sandbox-development-plan:v1";
 // Additive schedule extension. Existing V1 trajectory/evidence lineage remains
 // intact; migration opts future lessons into the unmet-Recovery contingency.
 export const SANDBOX_RECOVERY_CONTINUATION_V1 = "sandbox-recovery-continuation:v1";
+export const SANDBOX_VISIBLE_TRAINING_TIMING_V1 = "sandbox-visible-training-timing:v1";
 export const SANDBOX_DEVELOPMENT_PLAN_V1_BANK = {
   bankKey: "sandbox_stateful_environment",
   bankVersion: 4,
@@ -42,14 +43,12 @@ export function hasSandboxRecoveryContinuation(tags: readonly string[] = []): bo
   return tags.includes(SANDBOX_RECOVERY_CONTINUATION_V1);
 }
 
-/** New recovery schedules for existing plans are enabled in controlled Proof only.
- * Legacy-to-development-plan migration keeps its existing behavior everywhere. */
+/** Eligible V4 plans receive the same additive continuation schedule in every
+ * runtime. The server must still defer activation while work is in flight. */
 export function shouldMigrateSandboxDevelopmentTags(
   tags: readonly string[] = [],
-  proofPreview = false,
 ): boolean {
-  if (!hasSandboxDevelopmentPlan(tags)) return true;
-  return proofPreview && !hasSandboxRecoveryContinuation(tags);
+  return !hasSandboxDevelopmentPlan(tags) || !hasSandboxRecoveryContinuation(tags) || !tags.includes(SANDBOX_VISIBLE_TRAINING_TIMING_V1);
 }
 
 export function sandboxProfileDifficultyPhase(profile: SandboxBehaviorProfileId): TopicPhase | null {
@@ -227,8 +226,9 @@ export function sandboxPrerequisiteRosterCapacity(input: {
 /** The three-student development roster reserves complementary, already
  * authored behaviour profiles before any generic diversity allocation. The
  * fast-recovery learner offers natural breakdown/recovery, the reassurance
- * learner has an independent-execution development route, and the uneven
- * performer has conditional responses. This only influences new identities;
+ * learner supplies independent-execution and conditional responses, and the
+ * clarity-fragile learner preserves authentic early-phase opportunities for
+ * the separate final qualification run. This only influences new identities;
  * existing trajectories, topics, observed responses and evidence never change.
  * Additional students, if explicitly provisioned, retain normal diversity. */
 export function sandboxCompactRosterAllocationPreference(input: {
@@ -236,7 +236,7 @@ export function sandboxCompactRosterAllocationPreference(input: {
   otherwisePreferred?: readonly SandboxBehaviorProfileId[];
 }): readonly SandboxBehaviorProfileId[] | undefined {
   const occupied = new Set(input.existingSeeds.map(resolveSandboxBehaviorProfile));
-  const missing = (["fast_recovery", "reassurance_seeker", "uneven_performer"] as const)
+  const missing = (["fast_recovery", "reassurance_seeker", "clarity_fragile"] as const)
     .find(profile => !occupied.has(profile));
   return missing ? [missing] : input.otherwisePreferred;
 }

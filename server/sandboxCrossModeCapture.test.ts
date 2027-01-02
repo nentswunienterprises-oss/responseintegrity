@@ -35,3 +35,19 @@ test("non-Preview environments fail closed without an explicit allowlist", () =>
     RI_SANDBOX_CROSSMODE_CAPTURE_V1: "true",
   }), false);
 });
+
+test("population rollout is explicit and retains the master switch and authenticated identity", () => {
+  const env = {
+    VERCEL_ENV: "production",
+    RI_SANDBOX_CROSSMODE_CAPTURE_V1: "true",
+    RI_SANDBOX_CROSSMODE_CAPTURE_ALL_V1: "true",
+  };
+  assert.equal(isSandboxCrossModeCaptureEnabled("new-specialist", env), true);
+  assert.equal(isSandboxCrossModeCaptureEnabled("", env), false);
+  assert.equal(isSandboxCrossModeCaptureEnabled("new-specialist", {
+    ...env, RI_SANDBOX_CROSSMODE_CAPTURE_V1: "false",
+  }), false);
+  assert.equal(isSandboxCrossModeCaptureEnabled("new-specialist", {
+    ...env, RI_SANDBOX_CROSSMODE_CAPTURE_ALL_V1: "false",
+  }), false);
+});

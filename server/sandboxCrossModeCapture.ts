@@ -1,9 +1,10 @@
 /**
  * Cross-mode Sandbox evidence capture is disabled by default.
  * Preview retains its existing branch-scoped acceptance behavior.
- * Production and local deployments require an explicit tutor-ID allowlist so
- * a narrowly authorized capture exercise cannot silently include other
- * Sandbox Specialists.
+ * Production and local deployments preserve the explicit tutor-ID allowlist
+ * until a separately authorized population rollout flag is enabled. Only the
+ * owned synthetic Sandbox runner can persist mirror evidence; this flag does
+ * not bypass lifecycle, identity, evidence, or qualification authority.
  */
 export function isSandboxCrossModeCaptureEnabled(
   tutorId: string,
@@ -14,6 +15,7 @@ export function isSandboxCrossModeCaptureEnabled(
 
   const id = String(tutorId || "").trim();
   if (!id) return false;
+  if (env.RI_SANDBOX_CROSSMODE_CAPTURE_ALL_V1 === "true") return true;
 
   const allowed = new Set(
     String(env.RI_SANDBOX_CROSSMODE_CAPTURE_TUTOR_IDS || "")

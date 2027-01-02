@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { SANDBOX_CAPABILITY_LAYERS } from "../shared/sandboxEnvironment";
-import { SANDBOX_DEVELOPMENT_PLAN_V1 } from "../shared/sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, SANDBOX_VISIBLE_TRAINING_TIMING_V1 } from "../shared/sandboxDevelopmentPlan";
 import { selectSandboxBehaviorProfileSeed, resolveSandboxBehaviorProfile } from "../shared/sandboxBehaviorProfiles";
 import {
   getDrillSchemaDefinitionByVersion,
@@ -99,6 +99,7 @@ try {
   await fixture.query(`
     DO $$ BEGIN CREATE ROLE anon NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
     DO $$ BEGIN CREATE ROLE authenticated NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+    DO $$ BEGIN CREATE ROLE service_role NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
     CREATE TABLE users (id varchar PRIMARY KEY);
     CREATE TABLE tutor_assignments (id varchar PRIMARY KEY, tutor_id varchar, operational_mode varchar);
     CREATE TABLE tutor_battle_test_statuses (tutor_assignment_id varchar, mode varchar);
@@ -130,6 +131,7 @@ try {
     "docs/migration-proposals/20261015_sandbox_coverage_crossmode_evidence.sql",
     "docs/migration-proposals/20261026_sandbox_context_preparation_evidence.sql",
     "supabase/migrations/20261018194835_sandbox_preparation_plan_revisions.sql",
+    "migrations/2026-09-23_response_integrity_tps_timer_authority.sql",
   ]) {
     await fixture.query(readFileSync(new URL("../" + filename, import.meta.url), "utf8"));
   }
@@ -213,7 +215,14 @@ try {
   }
 
   const incident = fixtures.incident;
+  const loadTags = async (id: string) => (await fixture.query(
+    "SELECT continuity_tags FROM private.specialist_sandbox_trajectory_truth WHERE trajectory_id=$1", [id]
+  )).rows[0].continuity_tags as string[];
+  const oldTags = await loadTags(incident.studentId);
+  assert.ok(!oldTags.includes(SANDBOX_RECOVERY_CONTINUATION_V1));
   const unprepared = await formFor(incident);
+  assert.deepEqual((await loadTags(incident.studentId)).sort(), [...oldTags,SANDBOX_RECOVERY_CONTINUATION_V1,SANDBOX_VISIBLE_TRAINING_TIMING_V1].sort());
+  await assertStoredCount(incident.studentId,0);
   assert.equal(unprepared.rep.studentBehavior, "");
   assert.equal((await prepare(incident)).recorded, true);
   const ready = await formFor(incident);
@@ -301,9 +310,17 @@ try {
   assert.equal(pending.submission.prerequisiteSentinel, "held");
   assert.equal(otherSubmission.submission.prerequisiteSentinel, "held");
   assert.deepEqual(pending.submission.observations, otherSubmission.submission.observations);
+  // Test fixture represents an issued form from before the rollout. The
+  // application cannot attach the schedule until this session has closed.
+  await fixture.query(`UPDATE private.specialist_sandbox_trajectory_truth
+      SET continuity_tags=continuity_tags-$2::text WHERE trajectory_id=$1`,
+    [open.studentId,SANDBOX_RECOVERY_CONTINUATION_V1]);
+  const openTagsBeforeResume = await loadTags(open.studentId);
+  assert.ok(!openTagsBeforeResume.includes(SANDBOX_RECOVERY_CONTINUATION_V1));
   const otherSaved = await submitSandboxEnvironmentRep(otherSubmission);
   assert.equal(otherSaved.evidenceExact, true);
   const refreshedOpen = await formFor(open);
+  assert.deepEqual(await loadTags(open.studentId),openTagsBeforeResume);
   assert.equal(refreshedOpen.eventFormId, openForm.eventFormId);
   assert.equal(refreshedOpen.rep.studentBehavior, openForm.rep.studentBehavior);
   assert.ok("qualification" in refreshedOpen.readiness);
@@ -388,6 +405,16 @@ try {
       await fixture.query("INSERT INTO students VALUES ($1,$2,$1,'8',$3,'{}',now())", [studentId,tutorId,enrollment]);
       studentIds.push(studentId);
       await initializeSandboxNativeEvidenceTrajectory({ tutorId, tutorAssignmentId, studentId });
+      if (account === 0 && student === 0) {
+        // Synthetic local fixture represents an older V4 identity that has not
+        // opened a development lesson yet. Its seed still reserves authentic
+        // roster breadth; subsequent allocation must not duplicate that profile.
+        await fixture.query(`UPDATE private.specialist_sandbox_trajectory_truth truth
+          SET continuity_tags=truth.continuity_tags-$2::text-$3::text-$4::text
+          FROM public.specialist_sandbox_trajectories t
+          WHERE t.id=truth.trajectory_id AND t.student_id=$1`,
+           [studentId,SANDBOX_DEVELOPMENT_PLAN_V1,SANDBOX_RECOVERY_CONTINUATION_V1,SANDBOX_VISIBLE_TRAINING_TIMING_V1]);
+      }
     }
     const readback = await fixture.query(`SELECT t.student_id, truth.trajectory_seed
       FROM public.specialist_sandbox_trajectories t JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id=t.id

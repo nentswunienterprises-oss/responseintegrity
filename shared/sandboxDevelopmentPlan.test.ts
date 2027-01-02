@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, SANDBOX_RECOVERY_CONTINUATION_V1, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, shouldMigrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentRecoveryLesson } from './sandboxDevelopmentPlan';
+import { SANDBOX_DEVELOPMENT_PLAN_V1 as marker, SANDBOX_RECOVERY_CONTINUATION_V1, SANDBOX_VISIBLE_TRAINING_TIMING_V1, advanceSandboxDevelopment, hasSandboxDevelopmentPlan, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, shouldMigrateSandboxDevelopmentTags, sandboxDevelopmentLessons, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxDevelopmentRecoveryLesson } from './sandboxDevelopmentPlan';
 import { resolveSandboxBehaviorProfile, SANDBOX_BEHAVIOR_PROFILE_IDS_V1, selectSandboxBehaviorProfileSeed } from './sandboxBehaviorProfiles';
 import { selectSandboxOutcome, evaluateSandboxCompletedSession, nextSandboxContinuityState, compareSandboxTurn, type SandboxOutcomeDefinition, type SandboxCompletedTurn } from './sandboxEnvironment';
 import { getDrillSchemaDefinition, getFieldDefinitionsForRep, getEvidenceSelectionIdentity, resolveEvidenceSelection } from './responseIntegrityDrillRegistry';
@@ -175,12 +175,12 @@ test('existing development-plan trajectories receive the additive recovery sched
  assert.deepEqual(migrateSandboxRecoveryContinuationTags(['legacy-tag']),['legacy-tag']);
 });
 
-test('existing-plan recovery migration is Proof-only while legacy curriculum migration remains unchanged',()=>{
+test('eligible existing-plan recovery migration is additive in every runtime',()=>{
  const existingPlan=[marker,'existing-integrity-tag'];
- assert.equal(shouldMigrateSandboxDevelopmentTags(existingPlan,false),false);
- assert.equal(shouldMigrateSandboxDevelopmentTags(existingPlan,true),true);
- assert.equal(shouldMigrateSandboxDevelopmentTags([...existingPlan,SANDBOX_RECOVERY_CONTINUATION_V1],true),false);
- assert.equal(shouldMigrateSandboxDevelopmentTags(['legacy-tag'],false),true);
+ assert.equal(shouldMigrateSandboxDevelopmentTags(existingPlan),true);
+ assert.equal(shouldMigrateSandboxDevelopmentTags([...existingPlan,SANDBOX_RECOVERY_CONTINUATION_V1]),true);
+ assert.equal(shouldMigrateSandboxDevelopmentTags([...existingPlan,SANDBOX_RECOVERY_CONTINUATION_V1,SANDBOX_VISIBLE_TRAINING_TIMING_V1]),false);
+ assert.equal(shouldMigrateSandboxDevelopmentTags(['legacy-tag']),true);
 });
 
 test('planned conduct does not award accurate observations or conceal an error',()=>{
@@ -357,7 +357,7 @@ test("new compact three-student rosters reserve complementary authored profiles 
     preferredProfiles:sandboxCompactRosterAllocationPreference({existingSeeds:seeds})});
    seeds.push(seed);
   }
-  assert.deepEqual(seeds.map(resolveSandboxBehaviorProfile),["fast_recovery","reassurance_seeker","uneven_performer"]);
+  assert.deepEqual(seeds.map(resolveSandboxBehaviorProfile),["fast_recovery","reassurance_seeker","clarity_fragile"]);
   assert.deepEqual(sandboxCompactRosterAllocationPreference({existingSeeds:seeds,otherwisePreferred:["pressure_fragile"]}),["pressure_fragile"]);
  }
 });

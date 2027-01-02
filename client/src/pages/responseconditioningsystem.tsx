@@ -191,6 +191,7 @@ type SpecialistDevelopmentPathway = {
         activated?: boolean;
         developmentCoverageReady?: boolean;
         nextAction?: SandboxNextAction;
+        graduationNextAction?: SandboxNextAction;
         qualificationReady?: boolean;
         sourceStatus?: "available" | "unavailable";
         sourceGaps?: string[];
@@ -615,6 +616,7 @@ export default function ResponseConditioningSystem() {
               ) : null}
 
               <SandboxNextActionCard action={sandboxQualification?.nextAction} />
+              <SandboxNextActionCard action={sandboxQualification?.graduationNextAction} graduation />
 
               {coverageGroups.map((group) => {
                 const requirements = (sandboxQualification?.coverageRequirements || [])

@@ -26,3 +26,14 @@ test("conflicting immutable cross-mode replay cannot grant new capability eviden
  assert.ok(capture>=0&&reject>capture&&grant>reject,
    "Captured truth must be verified before scoring the submitted capability.");
 });
+
+test("population capture remains restricted to owned synthetic Sandbox learners", () => {
+ const access=source.slice(source.indexOf("async function assertSandboxAccess"),source.indexOf("const asArray"));
+ assert.match(access,/s\.tutor_id = ta\.tutor_id/);
+ assert.match(access,/modeAuthority\.mode !== "sandbox"/);
+ assert.match(access,/!row\.is_sandbox_account/);
+ const prepare=source.slice(source.indexOf("export async function prepareSandboxLiveEvidenceSimulation"),source.indexOf("export async function submitSandboxLiveEvidenceSimulation"));
+ assert.match(prepare,/await assertSandboxAccess\(input\)/);
+ const submit=source.slice(source.indexOf("export async function submitSandboxLiveEvidenceSimulation"));
+ assert.ok(submit.indexOf("await prepareSandboxLiveEvidenceSimulation(input)")<submit.indexOf("if (isSandboxCrossModeCaptureEnabled(input.tutorId))"));
+});

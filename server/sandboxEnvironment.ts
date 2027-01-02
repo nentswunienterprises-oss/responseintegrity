@@ -1,4 +1,4 @@
-import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, shouldMigrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxCompactRosterAllocationPreference, sandboxProfileDifficultyPhase, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
+import { SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, SANDBOX_VISIBLE_TRAINING_TIMING_V1, hasSandboxDevelopmentPlan, hasSandboxRecoveryContinuation, advanceSandboxDevelopment, migrateSandboxDevelopmentTags, migrateSandboxRecoveryContinuationTags, shouldMigrateSandboxDevelopmentTags, isSandboxDevelopmentPlanEligible, sandboxPrerequisiteRosterCapacity, sandboxPrerequisiteAllocationPreference, sandboxCompactRosterAllocationPreference, sandboxProfileDifficultyPhase, sandboxDevelopmentLessons, sandboxDevelopmentRecoveryLesson, type SandboxPrerequisiteRosterCapacity } from "@shared/sandboxDevelopmentPlan";
 import { isCapabilityProofPreview } from "./proofTrainingBooking";
 import { sandboxQualificationEvidenceFingerprint } from "./sandboxQualificationFingerprint";
 import { createHash, createHmac } from "crypto";
@@ -73,9 +73,10 @@ import {
   type SandboxCanonicalTopicLane,
 } from "@shared/sandboxTopicAuthority";
 import { buildResponseSnapshotV1, type ResponseSnapshotV1 } from "@shared/responseSnapshot";
-import { loadLatestTpsTimerContract } from "./tpsTimingAuthority";
+import { loadLatestTpsTimerContract, persistTpsTimerContractDirect } from "./tpsTimingAuthority";
+import { sandboxVisibleTrainingBehavior, deriveSandboxVisibleTrainingTimer } from "@shared/sandboxVisibleTrainingTiming";
 import { recommendStartingPhaseFromSymptoms } from "@shared/responseSymptomMapping";
-import { recommendSandboxNextAction, type SandboxNextActionCandidate, type SandboxNextAction } from "@shared/sandboxNextAction";
+import { recommendSandboxNextAction, recommendSandboxGraduationAction, type SandboxNextActionCandidate, type SandboxNextAction } from "@shared/sandboxNextAction";
 
 export const DEFAULT_SANDBOX_ENVIRONMENT_BANK_KEY = "sandbox_stateful_environment";
 
@@ -787,7 +788,6 @@ async function ensureTrajectory(input: {
     });
     if (developmentPlanEligible && shouldMigrateSandboxDevelopmentTags(
       bundle.truth.continuity_tags,
-      isCapabilityProofPreview(process.env),
     )) {
       // Use the same trajectory/truth lock as rep issuance and submission.
       // Do not migrate halfway through a prescribed lesson.
@@ -797,7 +797,6 @@ async function ensureTrajectory(input: {
         const current = bundleFromRow(locked.rows[0]);
         if (!shouldMigrateSandboxDevelopmentTags(
               current.truth.continuity_tags,
-              isCapabilityProofPreview(process.env),
             ) ||
             !isSandboxDevelopmentPlanEligible({
               bankKey: current.trajectory.bank_key,
@@ -809,6 +808,9 @@ async function ensureTrajectory(input: {
             WHERE trajectory_id = $1 AND session_number = $2
             UNION ALL
             SELECT 1 FROM public.specialist_sandbox_rep_events
+            WHERE trajectory_id = $1 AND session_number = $2
+            UNION ALL
+            SELECT 1 FROM public.specialist_sandbox_preparation_events
             WHERE trajectory_id = $1 AND session_number = $2 LIMIT 1`,
           [current.trajectory.id, current.trajectory.session_number],
         );
@@ -851,6 +853,7 @@ async function ensureTrajectory(input: {
             });
           }
         }
+        tags=[...new Set([...tags,SANDBOX_VISIBLE_TRAINING_TIMING_V1])].sort();
         await db.query(
           `UPDATE private.specialist_sandbox_trajectory_truth
               SET continuity_tags = $2::jsonb, updated_at = now()
@@ -982,7 +985,7 @@ async function ensureTrajectory(input: {
     });
     const profileCoverageDevelopment = developmentPlan;
     const developmentTags = developmentPlan
-      ? [SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1]
+      ? [SANDBOX_DEVELOPMENT_PLAN_V1, SANDBOX_RECOVERY_CONTINUATION_V1, SANDBOX_VISIBLE_TRAINING_TIMING_V1]
       : [];
     let preferredProfiles: typeof SANDBOX_BEHAVIOR_PROFILE_IDS_V1[number][] | undefined;
     if (profileCoverageDevelopment) {
@@ -1022,11 +1025,10 @@ async function ensureTrajectory(input: {
     // first training booking. Availability still requires a confirmed lesson.
     // Otherwise sequential intro diagnosis before any training booking would
     // allocate every learner the same fast-recovery profile.
-    const reservedRecoverySeeds = existingProfileSeeds.rows.flatMap(row => {
-      const tags = jsonStringArray(row.continuity_tags);
-      return Number(row.behavior_model_version) === 2 && hasSandboxDevelopmentPlan(tags) &&
-        hasSandboxRecoveryContinuation(tags) ? [String(row.trajectory_seed)] : [];
-    });
+    const reservedRecoverySeeds = existingProfileSeeds.rows.flatMap(row =>
+      isSandboxDevelopmentPlanEligible({bankKey:input.bank.bankKey,bankVersion:input.bank.bankVersion,behaviorModelVersion:Number(row.behavior_model_version)})
+        ? [String(row.trajectory_seed)] : []
+    );
     const trajectorySeed = selectSandboxBehaviorProfileSeed({
       baseSeed: baseTrajectorySeed,
       preferredProfiles: developmentPlan
@@ -1255,6 +1257,7 @@ async function selectSandboxTopicTrajectory(input: {
               ...(hasSandboxRecoveryContinuation(jsonStringArray(row.continuity_tags))
                 ? [SANDBOX_RECOVERY_CONTINUATION_V1]
                 : []),
+              ...(jsonStringArray(row.continuity_tags).includes(SANDBOX_VISIBLE_TRAINING_TIMING_V1)?[SANDBOX_VISIBLE_TRAINING_TIMING_V1]:[]),
             ]
           : [],
         recentOutcomeKeys: [],
@@ -1734,7 +1737,9 @@ async function loadSandboxNextActionCandidates(input: {
         AND b.type='intro' AND b.status IN ('confirmed','ready','live')) AS intro_booked,
       EXISTS(SELECT 1 FROM public.scheduled_sessions b WHERE b.student_id::text=s.id::text AND b.tutor_id::text=s.tutor_id::text
         AND b.type='training' AND b.status IN ('confirmed','ready','live')) AS training_booked,
-      EXISTS(SELECT 1 FROM public.specialist_sandbox_rep_events r WHERE r.trajectory_id=t.id AND r.session_number=t.session_number)
+      EXISTS(SELECT 1 FROM public.specialist_sandbox_rep_events r WHERE r.trajectory_id=t.id AND r.session_number=t.session_number
+        UNION ALL SELECT 1 FROM private.specialist_sandbox_rep_prescriptions p WHERE p.trajectory_id=t.id AND p.session_number=t.session_number
+        UNION ALL SELECT 1 FROM public.specialist_sandbox_preparation_events p WHERE p.trajectory_id=t.id AND p.session_number=t.session_number)
         AS training_in_progress,
       COALESCE((SELECT jsonb_object_agg(l.topic_key,l.n) FROM
         (SELECT e.topic_key,count(*) AS n FROM public.specialist_sandbox_session_evaluations e
@@ -1790,18 +1795,29 @@ async function loadSandboxNextActionCandidates(input: {
      }
      const phase=lane.phase;
      const pressure=phase==="Controlled Discomfort"||phase==="Time Pressure Stability";
-     if(pressure&&!await loadLatestTpsTimerContract({studentId:base.studentId,topic,queryClient:pool}))continue;
+     if(pressure&&!await loadLatestTpsTimerContract({studentId:base.studentId,topic,queryClient:pool})){
+       // The native runner already prescribes a timing-baseline diagnosis
+       // when a pressure phase lacks authoritative timing. Never advertise a
+       // pressure training rep as playable before that diagnosis is complete.
+       candidates.push({...base,phase:phase,kind:"targeted_rediagnosis",booked:Boolean(row.training_booked),
+          inProgress:Boolean(row.training_in_progress&&active),coverageKeys:["mode:targeted_rediagnosis","preparation:targeted_rediagnosis","situation:routing"],
+          developmentPathKeys:["situation:timed_pressure"]});
+       continue;
+     }
      const keys=["mode:preparation","mode:training","preparation:training","mode:session_closure","situation:state_change"];
      if(completedLessons>0)keys.push("mode:continuity");
      if(phase==="Structured Execution")keys.push("situation:independent_execution");
      if(phase==="Time Pressure Stability")keys.push("situation:timed_pressure");
      if(profile&&(profile==="uneven_performer"||sandboxProfileDifficultyPhase(profile)===phase))keys.push("situation:conditional");
-     if(profile==="fast_recovery"&&hasSandboxRecoveryContinuation(jsonStringArray(row.continuity_tags))){
+     const continuationAvailable=hasSandboxRecoveryContinuation(jsonStringArray(row.continuity_tags)) ||
+       (!row.training_in_progress && isSandboxDevelopmentPlanEligible({bankKey:input.bank.bankKey,bankVersion:input.bank.bankVersion,behaviorModelVersion:Number(row.behavior_model_version)}));
+     if(profile==="fast_recovery"&&continuationAvailable){
        keys.push("situation:recovery","situation:breakdown");
        if(getTrainingPrerequisiteSentinelDefinition(phase))keys.push("situation:prerequisite");
      }
      candidates.push({...base,phase,kind:"training",booked:Boolean(row.training_booked),
-       inProgress:Boolean(row.training_in_progress&&active),coverageKeys:keys});
+       inProgress:Boolean(row.training_in_progress&&active),coverageKeys:keys,
+       developmentPathKeys:phase==="Clarity"?["situation:independent_execution","situation:timed_pressure"]:phase==="Structured Execution"?["situation:timed_pressure"]:[]});
    }
  }
  return candidates;
@@ -1852,7 +1868,10 @@ export async function getSandboxCapabilityReadiness(input: {
     try {
       const result = await pool.query(
         `SELECT t.student_id, t.specialist_phase, t.active_topic_key, t.specialist_route,
-                truth.trajectory_seed, truth.behavior_model_version, truth.continuity_tags
+                truth.trajectory_seed, truth.behavior_model_version, truth.continuity_tags,
+                EXISTS(SELECT 1 FROM public.specialist_sandbox_rep_events r WHERE r.trajectory_id=t.id AND r.session_number=t.session_number
+                  UNION ALL SELECT 1 FROM private.specialist_sandbox_rep_prescriptions p WHERE p.trajectory_id=t.id AND p.session_number=t.session_number
+                  UNION ALL SELECT 1 FROM public.specialist_sandbox_preparation_events p WHERE p.trajectory_id=t.id AND p.session_number=t.session_number) AS training_in_progress
            FROM public.specialist_sandbox_trajectories t
            JOIN private.specialist_sandbox_trajectory_truth truth ON truth.trajectory_id = t.id
            JOIN public.students s ON s.id = t.student_id AND s.tutor_id = t.tutor_id
@@ -1884,8 +1903,10 @@ export async function getSandboxCapabilityReadiness(input: {
         // Do not advertise an authored Recovery route that cannot be opened.
         if (!timerReady) continue;
         const tags = Array.isArray(row.continuity_tags) ? row.continuity_tags.map(String) : [];
+        const continuationAvailable = hasSandboxRecoveryContinuation(tags) ||
+          (!row.training_in_progress && isSandboxDevelopmentPlanEligible({bankKey:bank.bankKey,bankVersion:bank.bankVersion,behaviorModelVersion:Number(row.behavior_model_version)}));
         if (Number(row.behavior_model_version) !== 2 || !hasSandboxDevelopmentPlan(tags) ||
-            !hasSandboxRecoveryContinuation(tags) || !row.trajectory_seed) continue;
+            !continuationAvailable || !row.trajectory_seed) continue;
         const completedLessons = sandboxDevelopmentLessons(tags, sandboxTopicKey(String(row.active_topic_key)), phase);
         if (sandboxDevelopmentRecoveryLesson({
           seed: String(row.trajectory_seed), completedLessons,
@@ -1913,16 +1934,23 @@ export async function getSandboxCapabilityReadiness(input: {
     }
   }
   let nextAction: SandboxNextAction;
+  let graduationNextAction:SandboxNextAction|null=null;
   try {
-    const sourceAvailable=readiness.qualification.sourceStatus==="available";
-    const missingKeys=(readiness.qualification.coverageRequirements||[]).filter((r:{met:boolean})=>!r.met).map((r:{key:string})=>r.key);
-    const candidates=sourceAvailable&&missingKeys.length?await loadSandboxNextActionCandidates({...input,bank}):[];
+    const qualification=readiness.qualification;
+    const sourceAvailable=qualification.sourceStatus==="available";
+    const missingKeys=(qualification.coverageRequirements||[]).filter((r:{met:boolean})=>!r.met).map((r:{key:string})=>r.key);
+    const needsFinalRoute=qualification.developmentCoverageReady&&qualification.activated&&!qualification.qualificationReady;
+    const candidates=sourceAvailable&&(missingKeys.length||needsFinalRoute)?await loadSandboxNextActionCandidates({...input,bank}):[];
     nextAction=recommendSandboxNextAction({sourceAvailable,missingKeys,candidates});
+    if(qualification.developmentCoverageReady)graduationNextAction=recommendSandboxGraduationAction({
+      sourceAvailable,activated:qualification.activated,qualificationReady:qualification.qualificationReady,
+      phaseCounts:qualification.phaseCounts,phaseMinimums:qualification.phaseMinimums,candidates,qualificationReason:qualification.reason,
+    });
   } catch(error) {
     console.warn("Sandbox next action could not be verified",error);
     nextAction=recommendSandboxNextAction({sourceAvailable:false,missingKeys:[],candidates:[]});
   }
-  return { ...readiness, qualification: { ...readiness.qualification, prerequisiteRouteAvailability, recoveryRouteAvailability, nextAction } };
+  return { ...readiness, qualification: { ...readiness.qualification, prerequisiteRouteAvailability, recoveryRouteAvailability, nextAction, graduationNextAction } };
 }
 
 async function loadRepOutcomes(input: {
@@ -2473,7 +2501,9 @@ async function prepareCurrentSandboxRep({ input, bank, sandboxStudent, readiness
       studentBehavior: preparationCaptureEnabled &&
         planned.completedInSession === 0 && !preparationRecorded
           ? ""
-          : planned.selected.studentBehavior,
+          : sandboxVisibleTrainingBehavior({behavior:planned.selected.studentBehavior,tags:bundle.truth.continuity_tags,
+              seed:bundle.truth.trajectory_seed,trajectoryId:bundle.trajectory.id,sessionNumber:bundle.trajectory.session_number,
+              eventSequence:planned.eventSequence,phase:planned.phase,setId:planned.position.set.setId}),
       fields: projectRepFields(
         planned.phase,
         planned.position.set,
@@ -2860,6 +2890,26 @@ async function finalizeSandboxRecordedSession(input: {
     ],
   );
   const sessionId = String(sessionInsert.rows[0]?.id || "");
+  // A clean, complete three-rep independent-execution set is the native
+  // source for pressure timing. Historical reps without the visible duration
+  // marker are never backfilled, and an invalid/assisted rep cannot qualify.
+  if(input.phase==="Structured Execution"&&evaluation.systemOutcomeMatched&&bundle.truth.continuity_tags.includes(SANDBOX_VISIBLE_TRAINING_TIMING_V1)&&bundle.trajectory.active_topic_key){
+    const baseline=await db.query(`SELECT r.id,r.rep_number,r.completed_at,r.student_behavior,r.condition_kept,r.observation_exact,r.evidence_exact,
+        truth.actual_intervention_event,truth.canonical_observations
+        FROM public.specialist_sandbox_rep_events r
+        JOIN private.specialist_sandbox_rep_event_truth truth ON truth.event_id=r.id
+        WHERE r.trajectory_id=$1 AND r.session_number=$2 AND r.topic_key=$3
+          AND r.phase='Structured Execution' AND r.set_id='structured_execution.independent_execution'
+        ORDER BY r.rep_number`,[bundle.trajectory.id,bundle.trajectory.session_number,bundle.trajectory.active_topic_key]);
+    const contract=deriveSandboxVisibleTrainingTimer({
+      trajectoryId:bundle.trajectory.id,sessionNumber:bundle.trajectory.session_number,studentId:bundle.trajectory.student_id,
+      topic:bundle.trajectory.active_topic_key,reps:baseline.rows.map(r=>({id:String(r.id),repNumber:Number(r.rep_number),
+       completedAt:new Date(r.completed_at).toISOString(),behavior:String(r.student_behavior),conditionKept:r.condition_kept===true,
+       observationExact:r.observation_exact===true,evidenceExact:r.evidence_exact===true,intervention:String(r.actual_intervention_event),
+       canonicalObservations:typeof r.canonical_observations==="string"?JSON.parse(r.canonical_observations):r.canonical_observations})),
+    });
+    if(contract)await persistTpsTimerContractDirect({queryClient:db,contract,tutorId:input.tutorId});
+  }
   const responseSnapshot = buildSandboxResponseSnapshot({
     sourceDrillId: sessionId,
     topic: String(input.topic || "Sandbox practice"),
@@ -3085,7 +3135,9 @@ async function recordSandboxEnvironmentRep(
       planned.position.set.setId,
       planned.position.repNumber,
       planned.selectedRecord.publicRef,
-      planned.selected.studentBehavior,
+      sandboxVisibleTrainingBehavior({behavior:planned.selected.studentBehavior,tags:bundle.truth.continuity_tags,
+        seed:bundle.truth.trajectory_seed,trajectoryId:bundle.trajectory.id,sessionNumber:bundle.trajectory.session_number,
+        eventSequence:planned.eventSequence,phase:planned.phase,setId:planned.position.set.setId}),
       digest(
         [
           bundle.truth.trajectory_seed,
