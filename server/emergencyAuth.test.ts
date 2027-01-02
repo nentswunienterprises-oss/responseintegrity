@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import bcrypt from "bcryptjs";
+import { PGlite } from "@electric-sql/pglite";
 import {
   authenticateEmergencyUser,
   createEmergencyTutorAccount,
@@ -223,6 +224,50 @@ test("emergency tutor signup uses one transaction and persists only a bcrypt cre
   assert.equal(credentialInsert?.values?.includes("StrongPass!123"), false);
   assert.match(String(credentialInsert?.values?.[1]), /^\$2[aby]\$/);
   assert.equal(queries.at(-1)?.text, "COMMIT");
+});
+
+test("emergency tutor signup persists a typed Auth identity in PostgreSQL", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE SCHEMA private;
+      CREATE SCHEMA auth;
+      CREATE TABLE public.users (
+        id text PRIMARY KEY, email text UNIQUE, role text, first_name text,
+        last_name text, name text, production_link_code text,
+        tracking_source text, tracking_campaign text
+      );
+      CREATE TABLE private.emergency_auth_credentials (
+        user_id text PRIMARY KEY, password_hash text NOT NULL
+      );
+      CREATE TABLE auth.users (
+        id uuid PRIMARY KEY, aud text, role text, email text UNIQUE,
+        email_confirmed_at timestamptz, raw_app_meta_data jsonb,
+        raw_user_meta_data jsonb, created_at timestamptz, updated_at timestamptz
+      );
+    `);
+    const client = {
+      query: (text: string, values?: unknown[]) => db.query(text, values),
+      release: () => undefined,
+    };
+    const created = await createEmergencyTutorAccount({ connect: async () => client } as any, {
+      email: "synthetic-signup@example.invalid",
+      password: "SyntheticTestOnly!123",
+      firstName: "Synthetic",
+      lastName: "Specialist",
+    });
+    const mirror = await db.query<{ email: string; raw_user_meta_data: Record<string, string> }>(
+      "SELECT email, raw_user_meta_data FROM auth.users WHERE id=$1::uuid", [created.id],
+    );
+    assert.equal(mirror.rows[0]?.email, "synthetic-signup@example.invalid");
+    assert.deepEqual(mirror.rows[0]?.raw_user_meta_data, { role: "tutor", name: "Synthetic Specialist" });
+    const credentials = await db.query<{ password_hash: string }>(
+      "SELECT password_hash FROM private.emergency_auth_credentials WHERE user_id=$1", [created.id],
+    );
+    assert.equal(await bcrypt.compare("SyntheticTestOnly!123", credentials.rows[0].password_hash), true);
+  } finally {
+    await db.close();
+  }
 });
 
 test("emergency tutor signup rolls back when credential persistence fails", async () => {
