@@ -301,6 +301,15 @@ test("preparation counts only after a matching canonical first rep preserves the
    {tutorAssignmentId:"assignment",tutorId:"specialist"},service);
  assert.equal(result.events.find(e=>e.id==="preparation-1")?.complete,true);
  assert.equal(result.events.find(e=>e.id==="preparation-1")?.conditionKept,true);
+ // pg returns Date objects. String(Date) discards subsecond precision and
+ // previously made fast, valid preparation receipts appear simultaneous.
+ rows=[{...prepared,recorded_at:new Date("2026-10-15T10:58:00.100Z") as any,
+  first_rep_completed_at:new Date("2026-10-15T10:58:00.200Z") as any}];
+ result=await loadSandboxQualificationEvidence({tutorAssignmentId:"assignment",tutorId:"specialist"},service);
+ assert.equal(result.events.find(e=>e.id==="preparation-1")?.complete,true);
+ rows=[{...prepared,first_rep_after_preparation:false} as any];
+ result=await loadSandboxQualificationEvidence({tutorAssignmentId:"assignment",tutorId:"specialist"},service);
+ assert.equal(result.events.find(e=>e.id==="preparation-1")?.complete,false,"Exact database order is authoritative");
  rows=[{...prepared,first_rep_id:null,first_rep_truth_id:null}];
  result=await loadSandboxQualificationEvidence(
    {tutorAssignmentId:"assignment",tutorId:"specialist"},service);
@@ -324,4 +333,34 @@ test("preparation counts only after a matching canonical first rep preserves the
  result=await loadSandboxQualificationEvidence(
    {tutorAssignmentId:"assignment",tutorId:"specialist"},service);
  assert.equal(result.events.find(e=>e.id==="preparation-1")?.complete,false);
+});
+
+test("owned unattempted diagnosis preparation remains audit-only; pending and inconsistent sources remain distinct",async()=>{
+ const f=fixture();const receipt=(id:string)=>({
+  id,student_id:"student",trajectory_id:"traj-1",phase:"Clarity",
+  preparation_context:"diagnosis:Clarity",source_context_id:id,
+  probe_id:"clarity.recognition",sequence_number:1,recorded_at:"2027-01-01T00:00:00Z",
+ });
+ const receipts=[receipt("unattempted"),receipt("pending"),receipt("verified"),
+  {...receipt("missing"),source_context_id:"verified",student_id:"another-student"}];
+ const source={query:async(sql:string)=>{
+  if(sql.includes("AS native_preparation_unattempted"))return {rows:[
+   {...receipts[0],receipt_id:receipts[0].id,native_preparation_unattempted:true},
+   {...receipts[1],receipt_id:receipts[1].id,native_preparation_pending:true},
+   {...receipts[2],receipt_id:receipts[2].id,native_proof_verified:true},
+   // The missing/unowned source intentionally has no native join result.
+  ]};
+  if(sql.includes("FROM public.specialist_sandbox_context_preparation_events"))return {rows:receipts};
+  if(sql.includes("FROM public.specialist_sandbox_preparation_events")||sql.includes("FROM public.specialist_sandbox_live_evidence_turns"))return {rows:[]};
+  return db(f).query(sql);
+ }};
+ const result=await loadSandboxQualificationEvidence({tutorAssignmentId:"assignment",tutorId:"specialist"},source);
+ assert.equal(result.events.some(e=>e.id==="unattempted"),false);
+ const pending=result.events.find(e=>e.id==="pending")!;
+ assert.equal(pending.complete,false);assert.equal(pending.placementPending,true);assert.equal(pending.technicallyValid,true);
+ const verified=result.events.find(e=>e.id==="verified")!;
+ assert.equal(verified.complete,true);assert.equal(verified.technicallyValid,true);
+ const missing=result.events.find(e=>e.id==="missing")!;
+ assert.equal(missing.technicallyValid,false);assert.equal(missing.placementPending,false);
+ assert.equal(receipts.length,4,"Read-only projection must leave all source receipts intact");
 });

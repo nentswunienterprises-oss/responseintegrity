@@ -26,7 +26,7 @@ test("first Sandbox rep cannot start without the exact native preparation plan",
 test("no simulated student behavior is exposed before preparation is accepted",()=>{
  assert.match(server,/studentBehavior: preparationCaptureEnabled &&/);
  assert.match(server,/planned\.completedInSession === 0 && !preparationRecorded/);
- assert.match(server,/\? ""\s*:\s*planned\.selected\.studentBehavior/);
+ assert.match(server,/\? ""\s*:\s*sandboxVisibleTrainingBehavior\(\{behavior:planned\.selected\.studentBehavior/);
 });
 
 test("existing Map is the only preparation confirmation; Sandbox runner never repeats the checkbox",()=>{

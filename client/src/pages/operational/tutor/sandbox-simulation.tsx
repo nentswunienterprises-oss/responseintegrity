@@ -783,6 +783,8 @@ export default function SpecialistSandboxSimulation({
           queryKey: [`/api/tutor/students/${studentId}/training-sessions`],
         }),
         queryClient.invalidateQueries({ queryKey: ["/api/tutor/sessions"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/tutor/development-pathway"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/tutor/pod-alignment-summary"] }),
       ]);
     },
   });
